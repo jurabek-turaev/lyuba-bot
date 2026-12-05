@@ -12,6 +12,7 @@ from .middlewares import AccessMiddleware
 from .resume import router as resume_router
 from .shift import router as shift_router
 from .start import router as start_router
+from .switch import router as switch_router
 
 router = Router()
 
@@ -24,6 +25,7 @@ router.callback_query.outer_middleware(AccessMiddleware())
 # Group chats only (bot added / removed, renamed, migrated): never sees private messages
 router.include_router(groups_router)
 router.include_router(menu_router)
+router.include_router(switch_router)
 # shift_router goes next: while the admin types a salary, no catch-all text
 # handler of another router can take that message
 router.include_router(shift_router)

@@ -27,7 +27,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 
 import database as db
 from config import OWNER_ID
-from services import hr_format, hr_messages
+from services import bot_switch, hr_format, hr_messages
 
 from .application import (
     UNDELIVERED,
@@ -324,7 +324,7 @@ async def send_place_pin(bot: Bot, user_id: int, lat, lon) -> None:
     if lat is None or lon is None:
         return
     try:
-        await bot.send_location(user_id, lat, lon)
+        await bot_switch.send_location(bot, user_id, lat, lon)
     except TelegramAPIError:
         logger.warning("Could not send the interview pin (user_id=%s)", user_id)
 

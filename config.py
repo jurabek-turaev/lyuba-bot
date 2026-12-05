@@ -39,6 +39,7 @@ def _get_float(name: str) -> float:
 
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+OLD_BOT_TOKEN = os.getenv("OLD_BOT_TOKEN") or None
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN topilmadi. .env faylga BOT_TOKEN=... qo'shing.")
 

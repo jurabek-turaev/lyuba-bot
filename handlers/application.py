@@ -30,7 +30,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import database as db
 from config import OWNER_ID
-from services import hr_format, hr_messages
+from services import bot_switch, hr_format, hr_messages
 
 logger = logging.getLogger(__name__)
 
@@ -239,8 +239,12 @@ async def notify_admin(bot: Bot, text: str, markup: InlineKeyboardMarkup | None 
 async def send_to_candidate(bot: Bot, user_id: int, text: str, markup=None) -> bool:
     """False when the message cannot be delivered (e.g. the candidate blocked the bot)."""
     try:
-        await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=markup,
-                               disable_web_page_preview=True)
+        await bot_switch.send_text(
+            bot, user_id, text, 
+            parse_mode="HTML",
+            reply_markup=markup,
+            disable_web_page_preview=True
+        )
         return True
     except TelegramAPIError:
         logger.warning("Could not message candidate (user_id=%s)", user_id)

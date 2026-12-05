@@ -4,9 +4,11 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 
-from config import BOT_TOKEN
+from config import BOT_TOKEN, OLD_BOT_TOKEN
 from database import init_db
 from handlers import router as main_router
+from handlers.middlewares import OldBotMiddleware
+from services import bot_switch
 from services.auto_close import auto_close_loop
 from services.hr_tasks import hr_tasks_loop
 from services.monthly_report import monthly_report_loop
@@ -37,8 +39,19 @@ async def main():
 
     session = AiohttpSession(timeout=_SESSION_TIMEOUT)
     bot = Bot(token=BOT_TOKEN, session=session)
+    bots = [bot]
     dp = Dispatcher()
     dp.include_router(main_router)
+
+    me = await bot.get_me()
+    bot_switch.new_bot_link = f"https://t.me/{me.username}"
+    await bot_switch.load_moved()
+    dp.update.outer_middleware(OldBotMiddleware())
+    if OLD_BOT_TOKEN:
+        old_bot = Bot(token=OLD_BOT_TOKEN, session=AiohttpSession(timeout=_SESSION_TIMEOUT))
+        bot_switch.old_bot = old_bot
+        bots.append(old_bot)
+        logger.info("Eski bot ham ishlayapti: faqat yangi botga yo'naltiradi.")
 
     # Fon vazifalari: smenani avtomatik yopish + oylik tabel/arxivlash + kadrlar (HR)
     background_tasks = [
@@ -47,12 +60,12 @@ async def main():
         asyncio.create_task(hr_tasks_loop(bot)),
     ]
 
-    # Eski (ishlatilmagan) update'larni tashlab, botni ishga tushirish
-    await bot.delete_webhook(drop_pending_updates=True)
+    for each in bots:
+        await each.delete_webhook(drop_pending_updates=True)
 
     logger.info("Bot ishga tushdi.")
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(*bots)
     finally:
         for task in background_tasks:
             task.cancel()
@@ -61,7 +74,8 @@ async def main():
                 await task
             except asyncio.CancelledError:
                 pass
-        await bot.session.close()
+        for each in bots:
+            await each.session.close()
         logger.info("Bot to'xtatildi.")
 
 
