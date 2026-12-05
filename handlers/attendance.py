@@ -66,7 +66,8 @@ async def ask_location_for_check_in(message: types.Message, state: FSMContext):
 @router.message(F.text == "📍 Ketdim")
 async def ask_location_for_check_out(message: types.Message, state: FSMContext):
     data = await state.get_data()
-    open_id = data.get("open_attendance_id")
+    # After a restart the FSM is empty: the open shift is still in the database
+    open_id = data.get("open_attendance_id") or await db.get_open_attendance_id(message.from_user.id)
 
     if not open_id:
         await message.answer(
@@ -76,7 +77,7 @@ async def ask_location_for_check_out(message: types.Message, state: FSMContext):
         await reset_keep_branch(state)
         return
 
-    await state.update_data(pending_action="checkout")
+    await state.update_data(pending_action="checkout", open_attendance_id=open_id)
     await state.set_state(AttendanceState.waiting_for_location)
     await message.answer(
         "📍 <b>Jonli lokatsiya yuborish talab qilinadi!</b>\n\n"
