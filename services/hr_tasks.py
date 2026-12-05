@@ -22,7 +22,7 @@ from aiogram.exceptions import TelegramAPIError
 
 import database as db
 from config import OWNER_ID
-from services import hr_format, hr_messages
+from services import bot_switch, hr_format, hr_messages
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +69,9 @@ async def send_reminders(bot: Bot, now: datetime | None = None):
         text = hr_messages.reminder(app["full_name"], app["interview_at"], app["interview_place"],
                                     lat, lon, app["interview_note"], today=interview.date() == now.date())
         try:
-            await bot.send_message(app["user_id"], text, parse_mode="HTML", disable_web_page_preview=True)
+            await bot_switch.send_text(bot, app["user_id"], text, parse_mode="HTML", disable_web_page_preview=True)
             if lat is not None:
-                await bot.send_location(app["user_id"], lat, lon)
+                await bot_switch.send_location(bot, app["user_id"], lat, lon)
         except TelegramAPIError:
             logger.warning("[hr] reminder not delivered (application #%s)", app["id"])
 

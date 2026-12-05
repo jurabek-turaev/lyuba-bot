@@ -107,6 +107,13 @@ async def init_db():
         # Hiring flow: resumes, interviews, unfinished forms
         await _migrate_hr(db)
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS moved_users (
+                user_id INTEGER PRIMARY KEY,
+                moved_at TEXT NOT NULL
+            )
+        """)
+
         await db.commit()
 
     await _migrate_catalog()
@@ -1802,3 +1809,41 @@ async def get_group(chat_id: int):
             "SELECT chat_id, title, is_member FROM tg_groups WHERE chat_id = ?", (chat_id,)
         )
         return await cursor.fetchone()
+
+
+# ===========================
+# Moving to a new bot
+# ===========================
+async def mark_user_moved(user_id: int):
+    """The user has used the new bot (only the first time is stored)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO moved_users (user_id, moved_at) VALUES (?, ?)",
+            (user_id, _now_str()),
+        )
+        await db.commit()
+
+
+async def get_moved_user_ids() -> list[int]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT user_id FROM moved_users")
+        return [row[0] for row in await cursor.fetchall()]
+
+
+async def get_switch_audience():
+    """
+    Who has to move to the new bot: (user_id, full_name, kind).
+    kind is 'xodim' (active employee) or 'kadr' (candidate with an open application).
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute(
+                f"""SELECT user_id, full_name, 'xodim' FROM employees
+                    WHERE is_active = 1 AND full_name IS NOT NULL AND TRIM(full_name) != ''
+                    UNION
+                    SELECT user_id, full_name, 'kadr' FROM applications
+                    WHERE status IN ({", ".join("?" * len(ACTIVE_STATUSES))})
+                      AND user_id NOT IN (SELECT user_id FROM employees WHERE is_active = 1)
+                    ORDER BY 3 DESC, 2""",
+                ACTIVE_STATUSES,
+            )
+            return await cursor.fetchall()

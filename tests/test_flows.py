@@ -198,6 +198,20 @@ class AttendanceTests(FlowTestCase):
         self.assertSent(sent, "Ketganingiz qayd etildi")
         self.assertSent(self.sent_to(sent, SAVDO_GROUP), "Ketdi", "Ishlagan vaqti")
 
+    async def test_ketdim_pressed_after_a_restart_still_closes_the_shift(self):
+        # The bot restarted (deploy) between the video and the "Ketdim" press
+        await self._savdo_at(3007, "Eski bozor")
+        await self.check_in(3007, SHOP_POINTS["Eski bozor"])
+        self.assertSent(await self.send(3007, **self.VIDEO), "📍 Ketdim")
+
+        self.restart()
+        sent = await self.send(3007, text="📍 Ketdim")
+        self.assertSent(sent, "Jonli lokatsiya")
+        sent = await self.send(3007, **self.live(SHOP_POINTS["Eski bozor"]))
+        self.assertSent(sent, "Ketganingiz qayd etildi")
+        self.assertSent(self.sent_to(sent, SAVDO_GROUP), "Ketdi", "Eski bozor")
+        self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance WHERE check_out_time IS NULL"), [(0,)])
+
     async def test_group_card_names_the_department_of_a_shared_location(self):
         # Ishlab chiqarish, Haydovchi and I.T.R all work at Zavod: the card must say who it is
         await self.make_employee(3010, "Zavod Xodim", "Haydovchi")

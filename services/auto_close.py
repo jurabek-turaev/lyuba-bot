@@ -6,7 +6,7 @@ from aiogram import Bot
 
 import database as db
 from config import MAX_SHIFT_HOURS
-from services import telegram_group, worktime
+from services import bot_switch, telegram_group, worktime
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +71,9 @@ async def _check_and_close(bot: Bot):
             logger.exception("[auto_close] guruhga xabar yuborib bo'lmadi (branch=%s)", branch)
 
         try:
-            await bot.send_message(
-                chat_id=user_id,
+            await bot_switch.send_text(
+                bot,
+                user_id,
                 text=(
                     "⚠️ Siz 'Ketdim' tugmasini to'liq bosmagansiz.\n"
                     f"Ish kuningiz avtomatik yakunlandi ({check_out_time_str})."
