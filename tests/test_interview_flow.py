@@ -176,6 +176,7 @@ class InterviewFlowTests(HiringTestCase):
         self.assertSent(self.sent_to(sent, USER), "suhbatga kelmaganingiz")
         self.assertSent(sent, "Suhbatga kelmadi")
         self.assertEqual((await db.get_application_details(a))["status"], "no_show")
+        self.assertSent(await self.send(USER, text="/start"), "Shunga rozimisiz")  # no waiting week
 
     async def test_block_tells_the_candidate_nothing(self):
         a = self.app_id

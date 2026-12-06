@@ -68,5 +68,5 @@ def hired(full_name: str, position: str | None) -> str:
 def no_show(full_name: str) -> str:
     return (f"Hurmatli {escape(full_name)},\n\n"
             "Belgilangan vaqtda suhbatga kelmaganingiz sababli arizangiz yopildi. "
-            "Xohlasangiz, 7 kundan keyin qayta ariza topshirishingiz mumkin.\n\n"
+            "Xohlasangiz, qayta ariza topshirishingiz mumkin: /start ni bosing.\n\n"
             "Lyuba jamoasi")

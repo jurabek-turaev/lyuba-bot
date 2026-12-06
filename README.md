@@ -130,7 +130,7 @@ uni davom ettirishni taklif qiladi. Yuborilgan arizani nomzod `/start` orqali qa
 - Suhbatdan bir kun oldin 18:00 da nomzodga eslatma (taklif 24 soatdan kam oldin yuborilgan
   bo'lsa — yuborilmaydi).
 - Suhbat vaqtidan 1 soat o'tgach admin natijani belgilashi uchun xabar oladi.
-- Rad etilgan yoki suhbatga kelmagan nomzod 7 kundan keyin qayta ariza bera oladi.
+- Rad etilgan nomzod 7 kundan keyin qayta ariza bera oladi; suhbatga kelmagan nomzod esa darhol.
 - Ishga olinmagan nomzodlarning ma'lumotlari 1 yildan, tugallanmagan anketalar 30 kundan
   keyin avtomatik o'chiriladi.
 

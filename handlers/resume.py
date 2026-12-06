@@ -758,7 +758,7 @@ async def start(message: types.Message, state: FSMContext, bot: Bot):
         _, status, decided_at = latest
         if status == db.STATUS_BLOCKED:
             return  # blocked users get no answer at all
-        if status in (db.STATUS_REJECTED, db.STATUS_NO_SHOW):
+        if status == db.STATUS_REJECTED:  # a no-show candidate may apply again at once
             left = remaining_cooldown(decided_at)
             if left.total_seconds() > 0:
                 await message.answer(
