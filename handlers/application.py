@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 router = Router()
 router.message.filter(F.chat.type == "private")
 
-REAPPLY_COOLDOWN = timedelta(days=7)  # a rejected / no-show applicant may apply again after this
+REAPPLY_COOLDOWN = timedelta(days=7)  # a rejected applicant may apply again after this (no-show: at once)
 MAX_PENDING_SHOWN = 10
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 

@@ -180,9 +180,9 @@ class ReapplyCooldownTests(FlowTestCase):
         await self._rejected("rejected", 3)
         self.assertSent(await self.send(self.USER, text="/start"), "rad etilgan", "4 kun kuting")
 
-    async def test_no_show_candidate_waits_a_week_too(self):
-        await self._rejected("no_show", 6.5)
-        self.assertSent(await self.send(self.USER, text="/start"), "kuting", "12 soat")
+    async def test_no_show_candidate_may_apply_again_at_once(self):
+        await self._rejected("no_show", 0.1)
+        self.assertSent(await self.send(self.USER, text="/start"), "Shunga rozimisiz")
 
     async def test_after_a_week_the_candidate_may_apply_again(self):
         await self._rejected("rejected", 7.1)
