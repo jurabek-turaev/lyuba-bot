@@ -893,6 +893,13 @@ async def set_card_message(app_id: int, message_id: int):
     )
 
 
+async def set_resume_file_id(app_id: int, file_id: str):
+    """The resume was sent again by the new bot: keep its own file_id (services/bot_switch.py)."""
+    await _update_application(
+        "UPDATE applications SET resume_file_id = ? WHERE id = ?", (file_id, app_id)
+    )
+
+
 async def decide_application(app_id: int, status: str) -> bool:
     """Give an active application a final status ('rejected' or 'blocked')."""
     return await _update_application(

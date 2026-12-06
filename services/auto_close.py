@@ -79,6 +79,6 @@ async def _check_and_close(bot: Bot):
                     f"Ish kuningiz avtomatik yakunlandi ({check_out_time_str})."
                 ),
             )
-        except Exception:
+        except Exception as error:
             # Foydalanuvchi botni bloklagan yoki xabar yubora olmasligi mumkin — davom etamiz
-            logger.warning("[auto_close] %s (user_id=%s) ga xabar yuborib bo'lmadi", full_name, user_id)
+            logger.warning("[auto_close] %s (user_id=%s) ga xabar yuborib bo'lmadi: %s", full_name, user_id, error)
