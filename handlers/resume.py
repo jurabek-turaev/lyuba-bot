@@ -39,7 +39,7 @@ from aiogram.types import (
 )
 
 import database as db
-from services import hr_format
+from services import bot_switch, hr_format
 from services.resume_pdf import ResumeRenderError, render_resume_pdf
 
 from .application import (
@@ -609,8 +609,7 @@ async def _download(bot: Bot, file_id: str | None) -> bytes | None:
     if not file_id:
         return None
     try:
-        buffer = await bot.download(file_id)
-        return buffer.read() if buffer else None
+        return await bot_switch.download(bot, file_id)  # a photo sent to the old bot is fetched there
     except Exception:
         logger.exception("Could not download the candidate's photo")
         return None
@@ -640,9 +639,12 @@ async def show_preview(bot: Bot, draft: Draft, notice: str | None = None) -> Non
                "<i>Bu PDF sizniki — uni boshqa joylarga ham yuborishingiz mumkin.</i>")
     fingerprint = _fingerprint(data)
     if data.get("_pdf_file_id") and data.get("_pdf_fp") == fingerprint:
-        await shown(await bot.send_document(draft.user_id, data["_pdf_file_id"], caption=caption,
-                                            reply_markup=_preview_keyboard(), parse_mode="HTML"))
-        return
+        try:
+            await shown(await bot.send_document(draft.user_id, data["_pdf_file_id"], caption=caption,
+                                                reply_markup=_preview_keyboard(), parse_mode="HTML"))
+            return
+        except TelegramBadRequest:
+            data["_pdf_file_id"] = None  # made by the old bot: render it again below
 
     try:
         await bot.send_chat_action(draft.user_id, "upload_document")

@@ -26,7 +26,7 @@ from aiogram import Bot, F, Router, types
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 import database as db
 from config import OWNER_ID
@@ -172,6 +172,30 @@ async def build_card_text(app: dict) -> str:
     return "\n".join(lines)
 
 
+async def _send_resume(bot: Bot, app, file, text: str, markup) -> types.Message:
+    if app["resume_file_type"] == "photo":
+        return await bot.send_photo(OWNER_ID, file, caption=text, reply_markup=markup, parse_mode="HTML")
+    return await bot.send_document(OWNER_ID, file, caption=text, reply_markup=markup, parse_mode="HTML")
+
+
+async def _resend_old_bot_resume(bot: Bot, app, text: str, markup) -> types.Message | None:
+    """
+    The resume was sent to the old bot, so the new bot does not know its file_id:
+    download it through the old bot, upload it again and keep the new bot's file_id.
+    """
+    try:
+        content = await bot_switch.download(bot, app["resume_file_id"])
+        name = app["resume_file_name"] or ("rezyume.jpg" if app["resume_file_type"] == "photo" else "rezyume.pdf")
+        message = await _send_resume(bot, app, BufferedInputFile(content, filename=name), text, markup)
+    except TelegramAPIError:
+        logger.exception("Could not move the resume file of application #%s from the old bot", app["id"])
+        return None
+    new_id = message.photo[-1].file_id if message.photo else message.document.file_id if message.document else None
+    if new_id:
+        await db.set_resume_file_id(app["id"], new_id)
+    return message
+
+
 async def send_application_card(bot: Bot, app_id: int) -> None:
     """Send the card to the admin: the resume file with the summary as its caption."""
     app = await db.get_application_details(app_id)
@@ -181,14 +205,12 @@ async def send_application_card(bot: Bot, app_id: int) -> None:
     message = None
     if app["resume_file_id"]:
         try:
-            if app["resume_file_type"] == "photo":
-                message = await bot.send_photo(OWNER_ID, app["resume_file_id"], caption=text,
-                                               reply_markup=markup, parse_mode="HTML")
+            message = await _send_resume(bot, app, app["resume_file_id"], text, markup)
+        except TelegramAPIError as error:
+            if bot_switch.old_bot is not None and bot_switch._foreign_file(error):
+                message = await _resend_old_bot_resume(bot, app, text, markup)
             else:
-                message = await bot.send_document(OWNER_ID, app["resume_file_id"], caption=text,
-                                                  reply_markup=markup, parse_mode="HTML")
-        except TelegramAPIError:
-            logger.exception("Could not send the resume file of application #%s", app_id)
+                logger.exception("Could not send the resume file of application #%s", app_id)
     if message is None:
         message = await bot.send_message(OWNER_ID, text, reply_markup=markup, parse_mode="HTML")
     await db.set_card_message(app_id, message.message_id)
@@ -246,8 +268,8 @@ async def send_to_candidate(bot: Bot, user_id: int, text: str, markup=None) -> b
             disable_web_page_preview=True
         )
         return True
-    except TelegramAPIError:
-        logger.warning("Could not message candidate (user_id=%s)", user_id)
+    except TelegramAPIError as error:
+        logger.warning("Could not message candidate (user_id=%s): %s", user_id, error)
         return False
 
 

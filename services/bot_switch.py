@@ -16,7 +16,7 @@ When everybody has moved: delete OLD_BOT_TOKEN from .env and restart.
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import database as db
@@ -56,15 +56,31 @@ def has_moved(user_id: int) -> bool:
     return user_id in _moved
 
 
+def _not_started(error: TelegramAPIError) -> bool:
+    """
+    The new bot cannot write to this user because the user never pressed Start in it.
+    Telegram answers 403 (Forbidden) or, for a user the bot has never seen, 400 'chat not found'.
+    """
+    if isinstance(error, TelegramForbiddenError):
+        return True
+    return isinstance(error, TelegramBadRequest) and "chat not found" in str(error).lower()
+
+
+def _foreign_file(error: TelegramAPIError) -> bool:
+    """A file_id that belongs to another bot (a file uploaded to the old bot)."""
+    text = str(error).lower()
+    return isinstance(error, TelegramBadRequest) and ("file identifier" in text or "file_id" in text)
+
+
 async def send_text(bot: Bot, user_id: int, text: str, **kwargs):
     """bot.send_message to a user; the old bot delivers it while the user has not moved."""
     try:
         return await bot.send_message(user_id, text, **kwargs)
-    except TelegramForbiddenError:
-        if old_bot is None:
+    except TelegramAPIError as error:
+        if old_bot is None or not _not_started(error):
             raise
-    kwargs.pop("reply_markup", None) # buttons of the new bot do not work in the old one
-    logger.info("[bot_switch] delivered through the old bot (user_id=%s)", user_id)
+        logger.info("[bot_switch] new bot cannot reach user_id=%s (%s), using the old bot", user_id, error)
+    kwargs.pop("reply_markup", None)  # buttons of the new bot do not work in the old one
     return await old_bot.send_message(
         user_id,
         text + FROM_OLD_BOT_NOTE,
@@ -72,11 +88,28 @@ async def send_text(bot: Bot, user_id: int, text: str, **kwargs):
         **kwargs
     )
 
+
 async def send_location(bot: Bot, user_id: int, lat: float, lon: float):
     """bot.send_location to a user, with the same fallback to the old bot."""
     try:
         return await bot.send_location(user_id, lat, lon)
-    except TelegramForbiddenError:
-        if old_bot is None:
+    except TelegramAPIError as error:
+        if old_bot is None or not _not_started(error):
             raise
     return await old_bot.send_location(user_id, lat, lon)
+
+
+async def download(bot: Bot, file_id: str) -> bytes:
+    """
+    The content of a file the users sent to the bot. A file sent to the OLD bot has a
+    file_id only the old bot knows (resumes, photos from before the move): it is
+    downloaded through the old bot.
+    """
+    try:
+        buffer = await bot.download(file_id)
+    except TelegramAPIError as error:
+        if old_bot is None or not _foreign_file(error):
+            raise
+        logger.info("[bot_switch] file from the old bot, downloading it there (%s)", error)
+        buffer = await old_bot.download(file_id)
+    return buffer.read()

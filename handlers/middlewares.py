@@ -82,6 +82,6 @@ class OldBotMiddleware(BaseMiddleware):
                     parse_mode='HTML',
                     reply_markup=bot_switch.move_keyboard()
                 )
-        except TelegramAPIError:
-            logger.warning("[bot_switch] old bot could not answer (user_id=%s)", user.id if user else None)
+        except TelegramAPIError as error:
+            logger.warning("[bot_switch] old bot could not answer (user_id=%s): %s", user.id if user else None, error)
         return None
