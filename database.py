@@ -412,14 +412,18 @@ async def auto_close_attendance(attendance_id: int, check_out_time_str: str):
 
 
 async def get_month_attendance(year: int, month: int):
-    """
-    Berilgan oy uchun barcha davomat yozuvlarini xodim ma'lumotlari (jumladan
-    lavozim/bo'lim) bilan birga qaytaradi — services/excel.py shundan tabel yasaydi.
+    """Every attendance row of one month (see get_attendance_between)."""
+    last_day = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+    return await get_attendance_between(date(year, month, 1), date(year, month, last_day))
 
-    Arxivlangan (archived=1) yozuvlar ham kiritiladi, chunki bu funksiya oylik
-    arxivlash jarayonida oy TO'LIQ arxivlanishidan oldin ham, keyin ham chaqirilishi
-    mumkin. Kundalik /tabel joriy (arxivlanmagan) oyni so'raydi — u yozuvlar baribir
-    archived=0 bo'ladi, shuning uchun natija bir xil.
+
+async def get_attendance_between(start: date, end: date):
+    """
+    Barcha davomat yozuvlari start..end (ikkalasi ham kiradi) oralig'ida, xodim
+    ma'lumotlari (jumladan lavozim/bo'lim) bilan birga — services/excel.py shundan tabel yasaydi.
+
+    Arxivlangan (archived=1) yozuvlar ham kiritiladi: arxivlash ma'lumotni o'chirmaydi,
+    eski oylarning tabeli ham shu yerdan olinadi.
 
     Branch column: rows written before departments/locations moved to the database
     stored the factory DEPARTMENT name as the branch ("Haydovchi"). The migration
@@ -427,7 +431,6 @@ async def get_month_attendance(year: int, month: int):
     same work place is not listed twice ("Haydovchi, Zavod"). The old factory
     department names count too, also after a rename ("I.T.R xodimlari" -> "Rahbariyat").
     """
-    month_prefix = f"{year:04d}-{month:02d}"
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """SELECT a.user_id, a.full_name, e.username, e.department, p.name,
@@ -439,11 +442,19 @@ async def get_month_attendance(year: int, month: int):
                LEFT JOIN employees e ON e.user_id = a.user_id
                LEFT JOIN positions p ON p.id = e.position_id
                LEFT JOIN locations l ON l.id = a.location_id
-               WHERE a.work_date LIKE ?
+               WHERE a.work_date BETWEEN ? AND ?
                ORDER BY a.full_name, a.work_date""",
-            (*LEGACY_FACTORY_DEPARTMENTS, f"{month_prefix}%"),
+            (*LEGACY_FACTORY_DEPARTMENTS, start.isoformat(), end.isoformat()),
         )
         return await cursor.fetchall()
+
+
+async def get_first_work_date() -> date | None:
+    """The earliest day with an attendance record (the tabel calendar starts there), or None."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT MIN(work_date) FROM attendance")
+        row = await cursor.fetchone()
+    return date.fromisoformat(row[0]) if row and row[0] else None
 
 
 # ===========================

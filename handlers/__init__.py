@@ -13,6 +13,7 @@ from .resume import router as resume_router
 from .shift import router as shift_router
 from .start import router as start_router
 from .switch import router as switch_router
+from .tabel import router as tabel_router
 from .company import router as company_router
 from .vacancies import router as vacancies_router
 
@@ -31,6 +32,7 @@ router.include_router(company_router)
 # Admin vacancy screens: the typed description must not reach other text handlers
 router.include_router(vacancies_router)
 router.include_router(switch_router)
+router.include_router(tabel_router)
 # shift_router goes next: while the admin types a salary, no catch-all text
 # handler of another router can take that message
 router.include_router(shift_router)
