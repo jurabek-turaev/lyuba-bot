@@ -7,6 +7,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from config import BOT_TOKEN, OLD_BOT_TOKEN
 from database import init_db
 from handlers import router as main_router
+from handlers.menu import setup_owner_menu
 from handlers.middlewares import OldBotMiddleware
 from services import bot_switch
 from services.auto_close import auto_close_loop
@@ -43,6 +44,7 @@ async def main():
     dp = Dispatcher()
     dp.include_router(main_router)
 
+    await setup_owner_menu(bot)
     me = await bot.get_me()
     bot_switch.new_bot_link = f"https://t.me/{me.username}"
     await bot_switch.load_moved()
