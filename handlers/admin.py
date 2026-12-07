@@ -67,6 +67,17 @@ async def send_help_message(message: types.Message):
         "tanlaydi; lavozimi yo'q bo'limda bu savol berilmaydi.\n"
         "└ Guruh ro'yxatda bo'lishi uchun botni o'sha guruhga qo'shing — u avtomatik eslab qoladi.\n\n"
 
+        "📢 <b>«Ochiq vakansiyalar» tugmasi</b>\n"
+        "└ «➕ Yangi vakansiya»: lavozim → ish joyi (Savdo filiali; boshqa bo'limlarda Zavod avtomatik) → "
+        "tavsif. Tavsif yozilgach vakansiya ochiladi va nomzodlarga /start da chiqadi.\n"
+        "└ Kartochkada: ko'rinishi, tavsifni o'zgartirish, yopish/ochish (tavsif saqlanadi), o'chirish va "
+        "ulashish havolasi — uni bosgan nomzodga shu vakansiya ochiladi.\n"
+        "└ Nomzod avval vakansiyani tanlaydi, keyin anketa to'ldiradi.\n\n"
+
+        "🏛 <b>«Kompaniya haqida» tugmasi</b>\n"
+        "└ Nomzodlarga ko'rinadigan «Biz haqimizda» (rasm + matn) va «Kontaktlar» (matn + havola "
+        "tugmalari). Bo'sh bo'lim nomzodga ko'rinmaydi.\n\n"
+
         "📋 <b>/menu</b>\n"
         "└ Hamma amallarni pastdagi doimiy tugmalar sifatida chiqaradi (buyruq yozish shart emas)."
     )

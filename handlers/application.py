@@ -124,7 +124,10 @@ async def build_card_text(app: dict) -> str:
         title += f" · {escape(app['position'])}"
         if app["department"] and app["position_id"] is not None and app["department"] != app["position"]:
             title += f" ({escape(app['department'])})"
-    lines = [title, ""]
+    lines = [title]
+    if app["location"]:
+        lines.append(f"📍 {escape(app['location'])}")
+    lines.append("")
 
     form = app["resume_data"] or {}
     person = f"👤 <b>{escape(app['full_name'])}</b>"

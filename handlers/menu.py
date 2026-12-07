@@ -30,7 +30,7 @@ import database as db
 from config import OWNER_ID
 from services import placement
 
-from . import admin, application, catalog, shift
+from . import admin, application, catalog, company, shift, vacancies
 
 router = Router()
 router.message.filter(F.chat.type == "private", F.from_user.id == OWNER_ID)
@@ -44,6 +44,8 @@ BTN_DEPARTMENT = "🏢 Bo'limni o'zgartirish"
 BTN_UNBLOCK = "🔓 Blokdan chiqarish"
 BTN_CATALOG = "🗂 Bo'lim va filiallar"
 BTN_HELP = "📖 Yordam"
+BTN_COMPANY = "🏛 Kompaniya haqida"
+BTN_VACANCIES = "📢 Ochiq vakansiyalar"
 
 
 def admin_menu() -> ReplyKeyboardMarkup:
@@ -52,7 +54,8 @@ def admin_menu() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_TABEL), KeyboardButton(text=BTN_EMPLOYEES)],
             [KeyboardButton(text=BTN_APPLICATIONS), KeyboardButton(text=BTN_SHIFT)],
             [KeyboardButton(text=BTN_DEPARTMENT), KeyboardButton(text=BTN_UNBLOCK)],
-            [KeyboardButton(text=BTN_CATALOG), KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=BTN_CATALOG), KeyboardButton(text=BTN_COMPANY)],
+            [KeyboardButton(text=BTN_VACANCIES), KeyboardButton(text=BTN_HELP)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -118,6 +121,16 @@ async def button_shift(message: types.Message, state: FSMContext):
 @router.message(F.text == BTN_CATALOG)
 async def button_catalog(message: types.Message, state: FSMContext):
     await catalog.open_catalog(message, state)
+
+
+@router.message(F.text == BTN_COMPANY)
+async def button_company(message: types.Message, state: FSMContext):
+    await company.open_company(message, state)
+
+
+@router.message(F.text == BTN_VACANCIES)
+async def button_vacancies(message: types.Message, state: FSMContext):
+    await vacancies.open_vacancies(message, state)
 
 
 @router.message(F.text == BTN_HELP)

@@ -56,9 +56,11 @@ class ResumeFlowTests(FlowTestCase):
         patcher = mock.patch.object(resume, "render_resume_pdf", side_effect=fake_render)
         self.render = patcher.start()
         self.addCleanup(patcher.stop)
+        self.vacancy = await self.open_vacancy()
 
     async def begin(self, kind="form"):
         await self.send(USER, text="/start")
+        await self.press(USER, f"vc:a:{self.vacancy}")
         await self.press(USER, "rf:consent:y")
         return await self.press(USER, f"rf:choose:{kind}")
 
@@ -75,7 +77,6 @@ class ResumeFlowTests(FlowTestCase):
         await self.send(USER, text="Qarshi shahri")
         await self.press(USER, "rf:marital_status:0")
         await self.send(USER, photo=[{"file_id": "face", "file_unique_id": "f", "width": 300, "height": 400}])
-        await self.press(USER, f"rf:department:{await self.department_id('Savdo')}")
         await self.send(USER, text="5 000 000")
         await self.press(USER, "rf:start_availability:0")
         await self.press(USER, "rf:education_level:0")
@@ -140,12 +141,12 @@ class ResumeFlowTests(FlowTestCase):
         self.restart()  # FSM memory is lost, the draft is not
         sent = await self.send(USER, text="/start")
         self.assertSent(sent, "tugallanmagan anketa", "rs:continue")
-        self.assertSent(await self.press(USER, "rs:continue"), "Tug'ilgan sanangizni", "2/17")
+        self.assertSent(await self.press(USER, "rs:continue"), "Tug'ilgan sanangizni", "2/16")
         self.assertSent(await self.send(USER, text="01.01.2000"), "Jinsingiz")
 
         await self.send(USER, text="/start")
-        self.assertSent(await self.press(USER, "rs:restart"), "Shunga rozimisiz")
-        self.assertEqual(await self.step(), "consent")
+        self.assertSent(await self.press(USER, "rs:restart"), "Bo'sh ish o'rinlari", f"vc:o:{self.vacancy}")
+        self.assertIsNone(await db.get_draft(USER), "a new form starts from a vacancy")
 
     async def test_wrong_answers_are_explained_and_asked_again(self):
         await self.begin()
@@ -268,7 +269,7 @@ class ResumeFlowTests(FlowTestCase):
         # unchanged answers: the same PDF is shown again without rendering
         await self.press(USER, "rf:preview:edit")
         await self.press(USER, "rf:preview:e_position")
-        await self.press(USER, "rf:department:<")  # back from the first question of the section
+        await self.press(USER, "rf:expected_salary:<")  # back from the first question of the section
         self.assertEqual(len(self.rendered), 2)
 
     async def test_renderer_failure_still_lets_the_candidate_apply(self):
@@ -288,7 +289,6 @@ class ResumeFlowTests(FlowTestCase):
         await self.send(USER, photo=[{"file_id": "scan", "file_unique_id": "s", "width": 1, "height": 1}])
         await self.send(USER, text="Valiyev Ali")
         await self.send(USER, contact={"phone_number": "998901234567", "first_name": "A", "user_id": USER})
-        await self.press(USER, f"rf:department:{await self.department_id('Savdo')}")
         await self.send(USER, text="3 mln")
         sent = await self.press(USER, "rf:start_availability:3")
         self.assertSent(sent, "Arizangizni tekshiring", "3 000 000 so'm", "1 oydan keyin")
@@ -300,6 +300,7 @@ class ResumeFlowTests(FlowTestCase):
 
     async def test_consent_refused_and_draft_cancelled(self):
         await self.send(USER, text="/start")
+        await self.press(USER, f"vc:a:{self.vacancy}")
         self.assertSent(await self.press(USER, "rf:consent:n"), "Fikringiz o'zgarsa")
         self.assertIsNone(await db.get_draft(USER))
 
@@ -316,7 +317,7 @@ class ResumeFlowTests(FlowTestCase):
         sent = await self.press(USER, "rw:1:yes")
         self.assertSent(self.sent_to(sent, OWNER), "qaytarib oldi")
         self.assertEqual((await db.get_application_details(1))["status"], "cancelled")
-        self.assertSent(await self.send(USER, text="/start"), "Shunga rozimisiz")
+        self.assertSent(await self.send(USER, text="/start"), f"vc:o:{self.vacancy}")
         self.assertSent(await self.press(USER, "rw:1:yes"), "allaqachon")
 
     async def test_stranger_without_a_form_is_pointed_to_start(self):

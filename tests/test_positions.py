@@ -200,14 +200,17 @@ class EmployeeStartTests(PositionTestCase):
 # Candidate's application
 # =====================================================================
 class ApplicationPositionTests(PositionTestCase):
+    """The candidate applies to a vacancy: it gives the department, the position and the work place."""
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         patcher = mock.patch.object(resume, "render_resume_pdf", return_value=b"%PDF-fake")
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def upload_until_department(self):
+    async def upload_until_salary(self, vacancy_id: int):
         await self.send(CANDIDATE, text="/start")
+        await self.press(CANDIDATE, f"vc:a:{vacancy_id}")
         await self.press(CANDIDATE, "rf:consent:y")
         await self.press(CANDIDATE, "rf:choose:upload")
         await self.send(CANDIDATE, document={"file_id": "cv", "file_unique_id": "cv", "file_name": "cv.pdf"})
@@ -215,26 +218,32 @@ class ApplicationPositionTests(PositionTestCase):
         return await self.send(CANDIDATE, contact={"phone_number": "998901234567", "first_name": "A",
                                                    "user_id": CANDIDATE})
 
-    async def test_candidate_chooses_department_then_position_and_is_hired_with_it(self):
+    async def test_candidate_applies_to_a_vacancy_and_is_hired_with_its_position(self):
         await self.add_positions("Savdo", "Sotuvchi", "Ofitsiant")
         savdo = await self.department_id("Savdo")
-        sent = await self.upload_until_department()
-        self.assertSent(sent, "Qaysi bo'limga ariza", f"rf:department:{savdo}")
-
-        sent = await self.press(CANDIDATE, f"rf:department:{savdo}")
         ofitsiant = await self.position_id("Savdo", "Ofitsiant")
-        self.assertSent(sent, "Qaysi lavozimga ariza", f"rf:position:{ofitsiant}", "rf:position:<")
-        # same question number for the department and the position
-        self.assertSent(sent, "4/6")
-        await self.press(CANDIDATE, f"rf:position:{ofitsiant}")
+        vacancy = await self.open_vacancy("Savdo", "Ofitsiant", "Eski bozor", "<b>Talablar:</b> 18 yoshdan")
+
+        sent = await self.send(CANDIDATE, text="/start")
+        self.assertSent(sent, "Bo'sh ish o'rinlari", "Ofitsiant — Eski bozor", f"vc:o:{vacancy}")
+        sent = await self.press(CANDIDATE, f"vc:o:{vacancy}")
+        self.assertSent(sent, "Lavozim: <b>Ofitsiant</b>", "Ish joyi: <b>Eski bozor</b>",
+                        "<b>Talablar:</b> 18 yoshdan", f"vc:a:{vacancy}", "vc:l")
+        self.assertSent(await self.press(CANDIDATE, "vc:l"), f"vc:o:{vacancy}")
+
+        sent = await self.upload_until_salary(vacancy)
+        self.assertSent(sent, "Qancha oylik maosh", "4/5")
+        self.assertNotSent(sent, "Qaysi bo'limga", "Qaysi lavozimga")
         await self.send(CANDIDATE, text="4 000 000")
         sent = await self.press(CANDIDATE, "rf:start_availability:0")
-        self.assertSent(sent, "Bo'lim: <b>Savdo</b>", "Lavozim: <b>Ofitsiant</b>")
+        self.assertSent(sent, "Bo'lim: <b>Savdo</b>", "Vakansiya: <b>Ofitsiant — Eski bozor</b>")
 
         card = self.sent_to(await self.press(CANDIDATE, "rf:preview:send"), OWNER, "doc")
-        self.assertSent(card, "Ariza #1</b> · Ofitsiant (Savdo)")
+        self.assertSent(card, "Ariza #1</b> · Ofitsiant (Savdo)", "📍 Eski bozor")
         app = await db.get_application_details(1)
-        self.assertEqual((app["department_id"], app["position_id"], app["position"]), (savdo, ofitsiant, "Ofitsiant"))
+        self.assertEqual((app["department_id"], app["position_id"], app["position"], app["vacancy_id"],
+                          app["location_id"]),
+                         (savdo, ofitsiant, "Ofitsiant", vacancy, await self.location_id("Eski bozor")))
 
         # renaming the position later does not change the application's history
         await db.rename_position(ofitsiant, "Afitsiant")
@@ -249,48 +258,99 @@ class ApplicationPositionTests(PositionTestCase):
         self.assertNotSent(sent, "Qaysi bo'limda", "Lavozimingizni")
         self.assertSent(sent, "filialingizni tanlang")
 
-    async def test_department_without_positions_skips_the_question(self):
-        await self.upload_until_department()
-        sent = await self.press(CANDIDATE, f"rf:department:{await self.department_id('Rahbariyat')}")
-        self.assertSent(sent, "Qancha oylik maosh")
-        self.assertNotSent(sent, "Qaysi lavozimga")
-        await self.send(CANDIDATE, text="7 000 000")
-        sent = await self.press(CANDIDATE, "rf:start_availability:0")
-        self.assertSent(sent, "Lavozim: <b>Rahbariyat</b>")
-        self.assertNotSent(sent, "Bo'lim:")
-        # "back" from the salary returns to the department
-        await self.press(CANDIDATE, "rf:preview:edit")
-        await self.press(CANDIDATE, "rf:preview:e_position")
-        self.assertEqual((await db.get_draft(CANDIDATE))[1], "department")
-
-        await self.press(CANDIDATE, f"rf:department:{await self.department_id('Rahbariyat')}")
-        await self.send(CANDIDATE, text="7 000 000")
+    async def test_vacancy_closed_while_filling_the_form(self):
+        first = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        second = await self.open_vacancy("Ishlab chiqarish", "Qandolatchi")
+        await self.upload_until_salary(first)
+        await self.send(CANDIDATE, text="4 000 000")
         await self.press(CANDIDATE, "rf:start_availability:0")
+
+        await db.set_vacancy_open(first, False)
+        sent = await self.press(CANDIDATE, "rf:preview:send")
+        self.assertSent(sent, "vakansiya yopilgan", f"vc:o:{second}")
+        self.assertNotSent(sent, f"vc:o:{first}")
+        self.assertEqual(await db.count_applications_by_status(), {})
+
+        # another vacancy: the form keeps every answer and comes back at the preview
+        sent = await self.press(CANDIDATE, f"vc:a:{second}")
+        self.assertSent(sent, "Anketangiz davom etadi", "Qandolatchi — Zavod", "rf:preview:send")
         await self.press(CANDIDATE, "rf:preview:send")
         app = await db.get_application_details(1)
-        self.assertEqual((app["position_id"], app["position"]), (None, "Rahbariyat"))
+        self.assertEqual((app["position"], app["vacancy_id"], app["location_id"]),
+                         ("Qandolatchi", second, await self.location_id("Zavod")))
 
-    async def test_changing_the_department_clears_the_chosen_position(self):
-        await self.add_positions("Savdo", "Sotuvchi")
-        await self.upload_until_department()
-        await self.press(CANDIDATE, f"rf:department:{await self.department_id('Savdo')}")
-        await self.press(CANDIDATE, f"rf:position:{await self.position_id('Savdo', 'Sotuvchi')}")
-        await self.press(CANDIDATE, "rf:expected_salary:<")
-        await self.press(CANDIDATE, "rf:position:<")
-        await self.press(CANDIDATE, f"rf:department:{await self.department_id('Ishlab chiqarish')}")
-        data = (await db.get_draft(CANDIDATE))[2]
-        self.assertEqual((data.get("position_id"), data["position"]), (None, "Ishlab chiqarish"))
+    async def test_change_the_vacancy_from_the_preview(self):
+        first = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        second = await self.open_vacancy("Savdo", "Sotuvchi", "Koson Lyuba")
+        await self.upload_until_salary(first)
+        await self.send(CANDIDATE, text="4 000 000")
+        await self.press(CANDIDATE, "rf:start_availability:0")
+        self.assertSent(await self.press(CANDIDATE, "rf:preview:edit"), "rf:preview:e_vacancy")
+        sent = await self.press(CANDIDATE, "rf:preview:e_vacancy")
+        self.assertSent(sent, "Yangi vakansiyani tanlang", f"vc:o:{second}")
+        sent = await self.press(CANDIDATE, f"vc:a:{second}")
+        self.assertSent(sent, "Sotuvchi — Koson Lyuba", "rf:preview:send")
+        self.assertEqual((await db.get_draft(CANDIDATE))[2]["expected_salary"], 4_000_000)
 
-    async def test_form_saved_before_positions_asks_the_department(self):
-        await self.upload_until_department()
-        # the old version stored "position" as the question key of the department
-        await self.query("UPDATE application_drafts SET step = 'position' WHERE user_id = ?", CANDIDATE)
+    async def test_form_saved_before_vacancies_chooses_one_and_goes_on(self):
+        vacancy = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        await self.upload_until_salary(vacancy)
+        # a form of the old version, waiting at the department question, with no vacancy
+        draft = await db.get_draft(CANDIDATE)
+        data = {k: v for k, v in draft[2].items() if k not in ("vacancy_id", "location_id", "location")}
+        data["_history"] = data.get("_history", []) + ["department"]
+        await db.save_draft(CANDIDATE, draft[0], "department", data)
+
         self.assertSent(await self.send(CANDIDATE, text="/start"), "rs:continue")
         sent = await self.press(CANDIDATE, "rs:continue")
-        self.assertSent(sent, "Qaysi bo'limga ariza", f"rf:department:{await self.department_id('Savdo')}")
-        # an old "position = department" button is stale now
-        self.assertSent(await self.press(CANDIDATE, f"rf:position:{await self.department_id('Savdo')}"),
+        self.assertSent(sent, "vakansiyani tanlang", f"vc:o:{vacancy}")
+        sent = await self.press(CANDIDATE, f"vc:a:{vacancy}")
+        self.assertSent(sent, "Anketangiz davom etadi", "Qancha oylik maosh")
+        await self.press(CANDIDATE, "rf:expected_salary:<")
+        self.assertEqual((await db.get_draft(CANDIDATE))[1], "phone")  # the old question left the history
+        # an old department button is stale now
+        self.assertSent(await self.press(CANDIDATE, f"rf:department:{await self.department_id('Savdo')}"),
                         "eskirgan")
+
+    async def test_shared_link_opens_the_vacancy(self):
+        vacancy = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        other = await self.open_vacancy("Ishlab chiqarish", "Qandolatchi")
+        sent = await self.send(CANDIDATE, text=f"/start v{vacancy}")
+        self.assertSent(sent, "Sotuvchi", "Eski bozor", f"vc:a:{vacancy}")
+        self.assertNotSent(sent, f"vc:o:{other}")
+        # a closed vacancy's link shows the open ones
+        await db.set_vacancy_open(vacancy, False)
+        sent = await self.send(CANDIDATE, text=f"/start v{vacancy}")
+        self.assertSent(sent, f"vc:o:{other}")
+        self.assertSent(await self.press(CANDIDATE, f"vc:a:{vacancy}"), "yopilgan")
+
+    async def test_no_open_vacancy_shows_nothing(self):
+        sent = await self.send(CANDIDATE, text="/start")
+        self.assertSent(sent, "xush kelibsiz")
+        self.assertNotSent(sent, "Bo'sh ish o'rinlari", "vc:", "rf:consent")
+
+        vacancy = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        sent = await self.send(CANDIDATE, text="/start")
+        self.assertSent(sent, "💼 Bo'sh ish o'rinlari", f"vc:o:{vacancy}")
+        self.assertSent(await self.send(CANDIDATE, text="💼 Bo'sh ish o'rinlari"), f"vc:o:{vacancy}")
+
+        # a vacancy whose position or shop is switched off is not shown
+        await db.set_position_active(await self.position_id("Savdo", "Sotuvchi"), False)
+        self.assertNotSent(await self.send(CANDIDATE, text="/start"), "vc:o:", "Bo'sh ish o'rinlari")
+        await db.set_position_active(await self.position_id("Savdo", "Sotuvchi"), True)
+        await db.set_location_active(await self.location_id("Eski bozor"), False)
+        self.assertNotSent(await self.send(CANDIDATE, text="/start"), "vc:o:")
+        self.assertSent(await self.send(CANDIDATE, text="💼 Bo'sh ish o'rinlari"), "bo'sh ish o'rinlari yo'q")
+
+    async def test_pending_candidate_cannot_apply_twice(self):
+        vacancy = await self.open_vacancy("Savdo", "Sotuvchi", "Eski bozor")
+        await self.upload_until_salary(vacancy)
+        await self.send(CANDIDATE, text="4 000 000")
+        await self.press(CANDIDATE, "rf:start_availability:0")
+        await self.press(CANDIDATE, "rf:preview:send")
+        self.assertSent(await self.send(CANDIDATE, text="💼 Bo'sh ish o'rinlari"), f"vc:o:{vacancy}")
+        self.assertSent(await self.press(CANDIDATE, f"vc:a:{vacancy}"), "ko'rib chiqilmoqda")
+        self.assertIsNone(await db.get_draft(CANDIDATE))
 
 
 # =====================================================================
