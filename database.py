@@ -660,6 +660,7 @@ _HR_COLUMNS = [
     ("reject_reason", "TEXT"),           # internal only, never shown to the candidate
     ("vacancy_id", "INTEGER"),           # the open vacancy the candidate applied to
     ("location_id", "INTEGER"),          # the vacancy's work place (Savdo shop or Zavod)
+    ("arrived_at", "TEXT"),              # the candidate pressed "Suhbatga keldim" on the interview day
 ]
 
 _APPLICATION_SELECT = """
@@ -670,7 +671,7 @@ _APPLICATION_SELECT = """
            start_availability, resume_data, resume_file_id, resume_file_name, resume_file_type,
            card_message_id, interview_at, interview_place, interview_location_id, interview_note,
            invited_at, reminder_sent_at, result_asked_at, reschedule_request, reschedule_requested_at,
-           reject_reason, vacancy_id, location_id,
+           reject_reason, vacancy_id, location_id, arrived_at,
            (SELECT name FROM locations WHERE id = applications.location_id) AS location
     FROM applications
 """
@@ -975,7 +976,7 @@ async def invite_to_interview(app_id: int, interview_at: str, place: str,
         """UPDATE applications SET
                status = 'invited', interview_at = ?, interview_place = ?,
                interview_location_id = ?, interview_note = ?, invited_at = ?,
-               reminder_sent_at = NULL, result_asked_at = NULL,
+               reminder_sent_at = NULL, result_asked_at = NULL, arrived_at = NULL,
                reschedule_request = NULL, reschedule_requested_at = NULL
            WHERE id = ? AND status IN ('pending', 'invited')""",
         (interview_at, place, location_id, note, _now_str(), app_id),
@@ -1004,6 +1005,15 @@ async def cancel_application(app_id: int) -> bool:
     return await _update_application(
         """UPDATE applications SET status = 'cancelled', decided_at = ?
            WHERE id = ? AND status IN ('pending', 'invited')""",
+        (_now_str(), app_id),
+    )
+
+
+async def mark_arrived(app_id: int) -> bool:
+    """The candidate came to the interview; False when already told (or not invited)."""
+    return await _update_application(
+        """UPDATE applications SET arrived_at = ?
+           WHERE id = ? AND status = 'invited' AND arrived_at IS NULL""",
         (_now_str(), app_id),
     )
 

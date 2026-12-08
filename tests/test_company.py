@@ -66,4 +66,7 @@ class CompanyDatabaseTests(FlowTestCase):
         self.assertEqual([b.text for b in menu.keyboard[0]], [company.SECTIONS[company.CONTACTS]])
         await db.set_company_field(company.ABOUT, "photo_file_id", "photo-id")
         menu = await company.candidate_menu()
-        self.assertEqual([b.text for b in menu.keyboard[0]], list(company.SECTIONS.values()))
+        self.assertEqual([b.text for b in menu.keyboard[0]], list(company.CANDIDATE_SECTIONS.values()))
+        await db.set_company_field(company.HR, "text", "Maftuna +998901234567")  # never a candidate button
+        menu = await company.candidate_menu()
+        self.assertEqual([b.text for b in menu.keyboard[0]], list(company.CANDIDATE_SECTIONS.values()))

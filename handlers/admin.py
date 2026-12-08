@@ -74,7 +74,9 @@ async def send_help_message(message: types.Message):
 
         "🏛 <b>«Kompaniya haqida» tugmasi</b>\n"
         "└ Nomzodlarga ko'rinadigan «Biz haqimizda» (rasm + matn) va «Kontaktlar» (matn + havola "
-        "tugmalari). Bo'sh bo'lim nomzodga ko'rinmaydi.\n\n"
+        "tugmalari). Bo'sh bo'lim nomzodga ko'rinmaydi.\n"
+        "└ «📞 Suhbat uchun kontakt» — HR ismi va telefoni: suhbat taklifi va eslatmasida chiqadi. "
+        "Kadr suhbat kuni «✅ Suhbatga keldim» tugmasini bossa, sizga xabar keladi.\n\n"
 
         "📋 <b>/menu</b>\n"
         "└ Hamma amallarni pastdagi doimiy tugmalar sifatida chiqaradi (buyruq yozish shart emas)."

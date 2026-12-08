@@ -1,10 +1,13 @@
 """
 "Kompaniya haqida": information the admin writes for candidates.
 
-Sections (only two for now):
+Sections:
     about    - "ℹ️ Biz haqimizda": a photo + a text, sent as ONE message (the text is the
                photo's caption; a text longer than 1024 characters goes as a second message)
     contacts - "☎️ Kontaktlar": a text + link buttons under it (Instagram, Telegram, map...)
+    hr       - "📞 Suhbat uchun kontakt": one short text (name + phone, maybe @username),
+               NOT a candidate button: it is a line of the interview invitation, the reminder
+               and the other interview messages (services/hr_messages.py)
 
 Candidates: a filled section (it has a text or a photo) becomes a reply keyboard button,
 next to "💼 Bo'sh ish o'rinlari" (open vacancies, handlers/resume.py). The keyboard comes
@@ -31,6 +34,7 @@ from aiogram.types import (
 
 import database as db
 from config import OWNER_ID
+from services import hr_messages
 from services import vacancy as vacancies
 
 from .states import CompanyState
@@ -39,9 +43,11 @@ router = Router()
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.from_user.id == OWNER_ID)  # every inline button here is the admin's
 
-ABOUT, CONTACTS = "about", "contacts"
-SECTIONS = {ABOUT: "ℹ️ Biz haqimizda", CONTACTS: "☎️ Kontaktlar"}
-BUTTON_SECTIONS = {label: key for key, label in SECTIONS.items()}
+ABOUT, CONTACTS, HR = "about", "contacts", hr_messages.HR_SECTION
+CANDIDATE_SECTIONS = {ABOUT: "ℹ️ Biz haqimizda", CONTACTS: "☎️ Kontaktlar"}
+SECTIONS = {**CANDIDATE_SECTIONS, HR: "📞 Suhbat uchun kontakt"}
+BUTTON_SECTIONS = {label: key for key, label in CANDIDATE_SECTIONS.items()}
+HR_LIMIT = 300
 BTN_VACANCIES = "💼 Bo'sh ish o'rinlari"  # handled in handlers/resume.py
 WITH_PHOTO = {ABOUT}
 WITH_LINKS = {CONTACTS}
@@ -55,6 +61,15 @@ PROMPTS = {
     "p": "🖼 <b>{label}</b>\n\nYangi rasmni yuboring (fayl emas, oddiy rasm).\n"
          "Rasmga izoh yozsangiz, u bo'lim matni sifatida ham saqlanadi.",
 }
+HR_PROMPT = (
+    "📞 <b>Suhbat uchun kontakt</b>\n\n"
+    "Kadr suhbatga kelganda kimga murojaat qilishini bitta qatorda yozing. Masalan:\n"
+    "<code>Maftuna (HR) — +998 90 123 45 67</code>\n"
+    "<code>Maftuna (HR) — +998 90 123 45 67, @maftuna_hr</code>\n\n"
+    "• Kadrga shunday chiqadi: «📞 Kelganingizda bog'laning: …»\n"
+    "• @username yozsangiz, xat tagida «✉️ HR'ga yozish» tugmasi ham chiqadi.\n"
+    "• HR almashsa, shu yerda yangisini yozasiz — keyingi xatlarda yangisi chiqadi."
+)
 
 
 def _filled(row) -> bool:
@@ -138,7 +153,7 @@ async def candidate_menu() -> ReplyKeyboardMarkup | ReplyKeyboardRemove:
     if await vacancies.list_open():
         rows.append([KeyboardButton(text=BTN_VACANCIES)])
     sections = []
-    for key, label in SECTIONS.items():
+    for key, label in CANDIDATE_SECTIONS.items():
         if _filled(await db.get_company_section(key)):
             sections.append(KeyboardButton(text=label))
     if sections:
@@ -209,14 +224,34 @@ async def home_screen() -> tuple[str, InlineKeyboardMarkup]:
     rows.append([_button("✖️ Yopish", "co:close")])
     text = (
         "🏛 <b>Kompaniya haqida</b>\n\n"
-        "Bu bo'limlar nomzodlarga /start bosganda tugma bo'lib chiqadi.\n"
+        "«Biz haqimizda» va «Kontaktlar» nomzodlarga /start bosganda tugma bo'lib chiqadi.\n"
+        "«Suhbat uchun kontakt» — suhbat taklifi va eslatmasidagi telefon qatori.\n"
         "✅ — to'ldirilgan, ▫️ — bo'sh (nomzodga ko'rinmaydi).\n\n"
         "Tahrirlash uchun tanlang:"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+async def hr_screen() -> tuple[str, InlineKeyboardMarkup]:
+    contact = await hr_messages.load_contact()
+    lines = [f"<b>{SECTIONS[HR]}</b>", ""]
+    if contact:
+        lines += ["Kadrga suhbat taklifi, eslatma va «Suhbatga keldim» javobida chiqadi:", "",
+                  *hr_messages.contact_line(contact)]
+        if hr_messages.contact_username(contact):
+            lines.append("+ «✉️ HR'ga yozish» tugmasi")
+    else:
+        lines.append("— yo'q. Kadr suhbatga kelganda kimga murojaat qilishni bilmaydi.")
+    rows = [[_button("✏️ O'zgartirish" if contact else "✏️ Kiritish", f"co:t:{HR}")]]
+    if contact:
+        rows.append([_button("🗑 Tozalash", f"co:d:{HR}")])
+    rows.append([_button("◀️ Orqaga", "co:home")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def section_screen(section: str) -> tuple[str, InlineKeyboardMarkup]:
+    if section == HR:
+        return await hr_screen()
     row = await db.get_company_section(section)
     text, photo, links = row or (None, None, [])
 
@@ -324,11 +359,15 @@ async def section_action(callback: types.CallbackQuery, state: FSMContext, bot: 
     if action == "s":  # the card; also "cancel" while text / photo / buttons are awaited
         await state.clear()
         await _edit(callback.message, *await section_screen(section))
+    elif action == "p" and section not in WITH_PHOTO:
+        await callback.answer("Bu tugma eskirgan.", show_alert=True)
+        return
     elif action in ("t", "p"):
         await state.set_state(CompanyState.entering_text if action == "t" else CompanyState.entering_photo)
         await state.update_data(section=section, prompt_id=callback.message.message_id)
         cancel = InlineKeyboardMarkup(inline_keyboard=[[_button("◀️ Bekor qilish", f"co:s:{section}")]])
-        await _edit(callback.message, PROMPTS[action].format(label=SECTIONS[section]), cancel)
+        prompt = HR_PROMPT if section == HR else PROMPTS[action].format(label=SECTIONS[section])
+        await _edit(callback.message, prompt, cancel)
     elif action == "b" and section in WITH_LINKS:
         row = await db.get_company_section(section)
         await state.set_state(CompanyState.entering_buttons)
@@ -380,6 +419,12 @@ async def text_entered(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     section = data["section"]
 
+    if section == HR and len(message.text) > HR_LIMIT:
+        await state.set_data(data)
+        await state.set_state(CompanyState.entering_text)
+        await message.answer(f"⚠️ Juda uzun ({len(message.text)} belgi). Ism va telefonni qisqa, "
+                             f"{HR_LIMIT} belgigacha yozing.")
+        return
     await db.set_company_field(section, "text", message.html_text)
     notice = "✅ Matn saqlandi.\n"
     if section in WITH_PHOTO and len(message.text) > CAPTION_LIMIT:

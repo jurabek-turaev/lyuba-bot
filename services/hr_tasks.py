@@ -61,15 +61,16 @@ async def send_reminders(bot: Bot, now: datetime | None = None):
         if interview - invited < MIN_NOTICE:
             continue  # the invitation itself is fresh
 
-        lat = lon = None
-        if app["interview_location_id"]:
-            location = await db.get_location(app["interview_location_id"])
-            if location is not None:
-                lat, lon = location[2], location[3]
+        from handlers.interview import candidate_keyboard  # handlers import services, not the other way round
+
+        lat, lon = await hr_messages.place_point(app)
+        contact = await hr_messages.load_contact()
         text = hr_messages.reminder(app["full_name"], app["interview_at"], app["interview_place"],
-                                    lat, lon, app["interview_note"], today=interview.date() == now.date())
+                                    lat, lon, app["interview_note"], today=interview.date() == now.date(),
+                                    contact=contact)
         try:
-            await bot_switch.send_text(bot, app["user_id"], text, parse_mode="HTML", disable_web_page_preview=True)
+            await bot_switch.send_text(bot, app["user_id"], text, parse_mode="HTML", disable_web_page_preview=True,
+                                       reply_markup=candidate_keyboard(app["id"], contact))
             if lat is not None:
                 await bot_switch.send_location(bot, app["user_id"], lat, lon)
         except TelegramAPIError:

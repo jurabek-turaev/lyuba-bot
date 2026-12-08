@@ -6,9 +6,12 @@ edited step by step:
     date (next working days or typed) -> hour -> minutes -> place (a location from
     the catalog or a typed address) -> note (presets, own text or none)
     -> preview of the exact message the candidate gets -> send.
-The candidate gets the invitation, the map pin of the place and a
-"🔁 Boshqa vaqt so'rash" button: the wish typed after it reaches the admin
-with a "📅 Ko'chirish" button.
+The candidate gets the invitation, the map pin of the place and the buttons:
+    "✅ Suhbatga keldim"   on the interview day: the admin is told the candidate has come
+    "🔁 Boshqa vaqt so'rash" the wish typed after it reaches the admin with "📅 Ko'chirish"
+    "✉️ HR'ga yozish"       when the admin's HR contact has a @username
+The HR contact ("🏛 Kompaniya haqida" -> "📞 Suhbat uchun kontakt") is a line of the
+invitation and of the reminder.
 
 The admin's wizard keeps its draft in FSM memory (like the catalog wizard): after a
 restart its buttons say they are stale and the card button is pressed again.
@@ -150,11 +153,15 @@ async def screen(draft: dict, name: str):
         rows.append([_b("✏️ O'zim yozaman", "iv:note:own"), _b("⏭ Izohsiz", "iv:note:none")])
         return head + "Kadrga izoh qo'shasizmi?", _kb(rows + [_nav("place")])
     # preview
+    contact = await hr_messages.load_contact()
     text = (_head(draft) + "Kadrga quyidagi xabar boradi:\n\n"
             + hr_messages.invitation(draft["name"], _moment(draft), draft["place"], draft.get("lat"),
-                                     draft.get("lon"), draft.get("note"), draft["moved"]))
+                                     draft.get("lon"), draft.get("note"), draft["moved"], contact))
     if draft.get("lat") is not None:
         text += "\n\n<i>+ xaritadagi nuqta</i>"
+    if not contact:
+        text += ("\n\n⚠️ <i>Suhbat uchun kontakt kiritilmagan: kadr kimga murojaat qilishni bilmaydi. "
+                 "«🏛 Kompaniya haqida» → «📞 Suhbat uchun kontakt».</i>")
     return text, _kb([[_b("✅ Yuborish", "iv:send")], _nav("note")])
 
 
@@ -316,8 +323,12 @@ async def typed_note(message: types.Message, state: FSMContext, bot: Bot):
     await _show(bot, state, "preview")
 
 
-def candidate_keyboard(app_id: int) -> InlineKeyboardMarkup:
-    return _kb([[_b("🔁 Boshqa vaqt so'rash", f"rq:{app_id}")]])
+def candidate_keyboard(app_id: int, contact: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[_b("✅ Suhbatga keldim", f"ar:{app_id}")], [_b("🔁 Boshqa vaqt so'rash", f"rq:{app_id}")]]
+    username = hr_messages.contact_username(contact)
+    if username:
+        rows.append([InlineKeyboardButton(text="✉️ HR'ga yozish", url=f"https://t.me/{username}")])
+    return _kb(rows)
 
 
 async def send_place_pin(bot: Bot, user_id: int, lat, lon) -> None:
@@ -343,9 +354,10 @@ async def _send_invitation(callback: types.CallbackQuery, state: FSMContext, bot
         return
     await state.clear()
     app = await db.get_application_details(app_id)
+    contact = await hr_messages.load_contact()
     text = hr_messages.invitation(app["full_name"], moment, draft["place"], draft.get("lat"), draft.get("lon"),
-                                  draft.get("note"), draft["moved"])
-    delivered = await send_to_candidate(bot, app["user_id"], text, candidate_keyboard(app_id))
+                                  draft.get("note"), draft["moved"], contact)
+    delivered = await send_to_candidate(bot, app["user_id"], text, candidate_keyboard(app_id, contact))
     if delivered:
         await send_place_pin(bot, app["user_id"], draft.get("lat"), draft.get("lon"))
     verb = "Yangi vaqt yuborildi" if draft["moved"] else "Taklif yuborildi"
@@ -356,6 +368,46 @@ async def _send_invitation(callback: types.CallbackQuery, state: FSMContext, bot
     )
     await callback.answer(verb)
     await refresh_card(bot, app_id)
+
+
+# ===========================
+# Candidate: "✅ Suhbatga keldim"
+# ===========================
+@router.callback_query(F.data.startswith("ar:"), Unapproved())
+async def arrived(callback: types.CallbackQuery, bot: Bot):
+    try:
+        app = await db.get_application_details(int(callback.data[3:]))
+    except ValueError:
+        app = None
+    if app is None or app["user_id"] != callback.from_user.id or app["status"] != db.STATUS_INVITED:
+        await callback.answer("Bu tugma eskirgan.", show_alert=True)
+        return
+    interview = datetime.strptime(app["interview_at"], "%Y-%m-%d %H:%M")
+    today = datetime.now().date()
+    if interview.date() > today:
+        await callback.answer(f"Suhbat {hr_format.interview_time(app['interview_at'])} da. "
+                              "Bu tugmani o'sha kuni, kelganingizda bosing.", show_alert=True)
+        return
+    if interview.date() < today:
+        await callback.answer("Bu tugma eskirgan.", show_alert=True)
+        return
+    if not await db.mark_arrived(app["id"]):
+        await callback.answer("Kelganingiz haqida adminga allaqachon xabar berilgan. Sizni kutib olishadi.",
+                              show_alert=True)
+        return
+    await callback.answer()
+    contact = await hr_messages.load_contact()
+    await callback.message.answer(
+        "\n".join(["✅ Rahmat! Kelganingizni adminga bildirdik, sizni kutib olishadi."]
+                  + ([""] + hr_messages.contact_line(contact) if contact else [])),
+        parse_mode="HTML", link_preview_options=NO_PREVIEW,
+    )
+    await notify_admin(
+        bot,
+        f"🙋 <b>{escape(app['full_name'])}</b> (#{app['id']}) suhbatga keldi.\n"
+        f"📅 {hr_format.interview_time(app['interview_at'])} · {escape(app['interview_place'] or '—')}",
+    )
+    await refresh_card(bot, app["id"])
 
 
 # ===========================
