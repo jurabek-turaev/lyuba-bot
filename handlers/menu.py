@@ -23,14 +23,23 @@ from html import escape
 from aiogram import Bot, F, Router, types
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.methods import SendMessage
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import database as db
 from config import OWNER_ID
 from services import placement
 
-from . import admin, application, catalog, shift
+from . import admin, application, catalog, company, shift, tabel, vacancies
 
 router = Router()
 router.message.filter(F.chat.type == "private", F.from_user.id == OWNER_ID)
@@ -44,6 +53,8 @@ BTN_DEPARTMENT = "🏢 Bo'limni o'zgartirish"
 BTN_UNBLOCK = "🔓 Blokdan chiqarish"
 BTN_CATALOG = "🗂 Bo'lim va filiallar"
 BTN_HELP = "📖 Yordam"
+BTN_COMPANY = "🏛 Kompaniya haqida"
+BTN_VACANCIES = "📢 Ochiq vakansiyalar"
 
 
 def admin_menu() -> ReplyKeyboardMarkup:
@@ -52,12 +63,75 @@ def admin_menu() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_TABEL), KeyboardButton(text=BTN_EMPLOYEES)],
             [KeyboardButton(text=BTN_APPLICATIONS), KeyboardButton(text=BTN_SHIFT)],
             [KeyboardButton(text=BTN_DEPARTMENT), KeyboardButton(text=BTN_UNBLOCK)],
-            [KeyboardButton(text=BTN_CATALOG), KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=BTN_CATALOG), KeyboardButton(text=BTN_COMPANY)],
+            [KeyboardButton(text=BTN_VACANCIES), KeyboardButton(text=BTN_HELP)],
         ],
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder="Amalni tanlang",
     )
+
+
+# ===========================
+# Keeping the menu on the owner's screen
+# ===========================
+# Telegram apps rebuild the reply keyboard from the chat history they have loaded:
+# the newest bot message that carries a reply keyboard wins. When that message is
+# old (the menu was sent once with /menu, then many inline-button messages came),
+# a restarted app may not load it, and the keyboard is gone. A ReplyKeyboardRemove
+# (the check-in / check-out replies of an owner who also works) removes it too.
+#
+# So every new message to the owner carries the menu when it can:
+#   - no keyboard of its own           -> the admin menu is attached
+#   - ReplyKeyboardRemove              -> replaced by the admin menu
+#   - another reply keyboard (Keldim)  -> left alone, the flow needs it
+#   - inline buttons (cannot carry it) -> counted; after CARRIER_AFTER of them in a
+#     row a short message with the menu goes first, so it is never far back
+CARRIER_AFTER = 12
+CARRIER_TEXT = "📋 Admin menyusi pastda."
+
+
+class OwnerMenuMiddleware(BaseRequestMiddleware):
+    """A request middleware of the bot session: it sees every message the bot sends."""
+
+    def __init__(self):
+        self.inline_in_a_row = 0
+
+    async def __call__(self, make_request, bot, method):
+        if str(getattr(method, "chat_id", "")) != str(OWNER_ID) or "reply_markup" not in type(method).model_fields \
+                or not type(method).__name__.startswith("Send"):
+            return await make_request(bot, method)
+
+        markup = method.reply_markup
+        if markup is None or isinstance(markup, ReplyKeyboardRemove):
+            method = method.model_copy(update={"reply_markup": admin_menu()})
+            self.inline_in_a_row = 0
+        elif isinstance(markup, InlineKeyboardMarkup):
+            self.inline_in_a_row += 1
+            if self.inline_in_a_row > CARRIER_AFTER:
+                self.inline_in_a_row = 1
+                try:
+                    await make_request(bot, SendMessage(chat_id=OWNER_ID, text=CARRIER_TEXT,
+                                                        reply_markup=admin_menu()))
+                except Exception:  # the real message matters more than the carrier
+                    pass
+        else:
+            self.inline_in_a_row = 0  # an employee keyboard of a flow: it is the newest one now
+        return await make_request(bot, method)
+
+
+async def setup_owner_menu(bot: Bot) -> None:
+    """Called once at startup: the menu middleware + /menu in the owner's Menu button."""
+    bot.session.middleware(OwnerMenuMiddleware())
+    try:
+        await bot.set_my_commands(
+            [BotCommand(command="menu", description="Admin menyusi (pastdagi tugmalar)"),
+             BotCommand(command="start", description="Botni qayta boshlash"),
+             BotCommand(command="help", description="Yo'riqnoma")],
+            scope=BotCommandScopeChat(chat_id=OWNER_ID),
+        )
+    except Exception:
+        pass  # only a convenience
 
 
 class OwnerIsNotEmployee(BaseFilter):
@@ -94,7 +168,7 @@ async def owner_start(message: types.Message, state: FSMContext):
 @router.message(F.text == BTN_TABEL)
 async def button_tabel(message: types.Message, state: FSMContext):
     await state.clear()
-    await admin.send_current_month_tabel(message)
+    await tabel.show_menu(message)
 
 
 @router.message(F.text == BTN_EMPLOYEES)
@@ -118,6 +192,16 @@ async def button_shift(message: types.Message, state: FSMContext):
 @router.message(F.text == BTN_CATALOG)
 async def button_catalog(message: types.Message, state: FSMContext):
     await catalog.open_catalog(message, state)
+
+
+@router.message(F.text == BTN_COMPANY)
+async def button_company(message: types.Message, state: FSMContext):
+    await company.open_company(message, state)
+
+
+@router.message(F.text == BTN_VACANCIES)
+async def button_vacancies(message: types.Message, state: FSMContext):
+    await vacancies.open_vacancies(message, state)
 
 
 @router.message(F.text == BTN_HELP)

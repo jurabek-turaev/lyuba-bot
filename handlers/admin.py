@@ -1,13 +1,9 @@
-from datetime import date
-
 from aiogram import F, Router, types
 from aiogram.filters import Command, CommandObject
-from aiogram.types import FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import database as db
 from config import OWNER_ID
-from services import excel
 
 router = Router()
 router.message.filter(F.chat.type == "private")
@@ -27,7 +23,9 @@ async def send_help_message(message: types.Message):
         "Siz tizim egasi (Admin) bo'lganingiz uchun quyidagi komandalardan foydalanishingiz mumkin:\n\n"
         
         "📊 <b>/tabel</b>\n"
-        "└ Joriy oy uchun barcha xodimlarning davomat tabelini Excel formatida generatsiya qiladi va yuboradi.\n\n"
+        "└ Davomat tabeli Excel formatida: joriy oy, o'tgan oy, oxirgi 3 oy yoki kalendardan tanlangan "
+        "davr (12 oygacha). Bir necha oylik tabelda har oy alohida varaq, birinchi varaq «Umumiy».\n"
+        "└ Eski oylarda grafik va maosh hozirgi sozlamalar bo'yicha hisoblanadi.\n\n"
         
         "🏢 <b>«Bo'limni o'zgartirish» tugmasi</b>\n"
         "└ Xodimni tanlang → yangi bo'lim → lavozim: xodim boshqa bo'lim/lavozimga o'tkaziladi. "
@@ -67,29 +65,24 @@ async def send_help_message(message: types.Message):
         "tanlaydi; lavozimi yo'q bo'limda bu savol berilmaydi.\n"
         "└ Guruh ro'yxatda bo'lishi uchun botni o'sha guruhga qo'shing — u avtomatik eslab qoladi.\n\n"
 
+        "📢 <b>«Ochiq vakansiyalar» tugmasi</b>\n"
+        "└ «➕ Yangi vakansiya»: lavozim → ish joyi (Savdo filiali; boshqa bo'limlarda Zavod avtomatik) → "
+        "tavsif. Tavsif yozilgach vakansiya ochiladi va nomzodlarga /start da chiqadi.\n"
+        "└ Kartochkada: ko'rinishi, tavsifni o'zgartirish, yopish/ochish (tavsif saqlanadi), o'chirish va "
+        "ulashish havolasi — uni bosgan nomzodga shu vakansiya ochiladi.\n"
+        "└ Nomzod avval vakansiyani tanlaydi, keyin anketa to'ldiradi.\n\n"
+
+        "🏛 <b>«Kompaniya haqida» tugmasi</b>\n"
+        "└ Nomzodlarga ko'rinadigan «Biz haqimizda» (rasm + matn) va «Kontaktlar» (matn + havola "
+        "tugmalari). Bo'sh bo'lim nomzodga ko'rinmaydi.\n"
+        "└ «📞 Suhbat uchun kontakt» — HR ismi va telefoni: suhbat taklifi va eslatmasida chiqadi. "
+        "Kadr suhbat kuni «✅ Suhbatga keldim» tugmasini bossa, sizga xabar keladi.\n\n"
+
         "📋 <b>/menu</b>\n"
         "└ Hamma amallarni pastdagi doimiy tugmalar sifatida chiqaradi (buyruq yozish shart emas)."
     )
 
     await message.answer(help_text, parse_mode="HTML")
-
-
-@router.message(Command("tabel"))
-async def send_current_month_tabel(message: types.Message):
-    """Joriy oy uchun tabelni generatsiya qilib, FAQAT egasiga (OWNER_ID) yuboradi."""
-    if message.from_user.id != OWNER_ID:
-        return  # boshqa hech kimga hatto rad javobi ham bermaydi
-
-    today = date.today()
-
-    await message.answer("⏳ Tabel tayyorlanmoqda...")
-
-    file_path = await excel.generate_monthly_tabel(today.year, today.month)
-
-    await message.answer_document(
-        FSInputFile(file_path),
-        caption=f"📊 {today.month:02d}.{today.year} oyi uchun tabel",
-    )
 
 
 @router.message(Command("bolim_ozgartir"))

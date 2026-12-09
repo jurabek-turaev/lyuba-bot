@@ -171,6 +171,10 @@ class HrDatabaseTests(FlowTestCase):
 class ReapplyCooldownTests(FlowTestCase):
     USER = 3100
 
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.vacancy = await self.open_vacancy()
+
     async def _rejected(self, status: str, days_ago: float):
         app_id = await db.create_application(self.USER, "Ali Valiyev", "+998901234567", None)
         await self.query("UPDATE applications SET status = ?, decided_at = ? WHERE id = ?",
@@ -178,22 +182,27 @@ class ReapplyCooldownTests(FlowTestCase):
 
     async def test_rejected_candidate_waits_a_week(self):
         await self._rejected("rejected", 3)
-        self.assertSent(await self.send(self.USER, text="/start"), "rad etilgan", "4 kun kuting")
+        sent = await self.send(self.USER, text="/start")
+        self.assertSent(sent, "rad etilgan", "4 kun kuting")
+        self.assertNotSent(sent, "vc:o:")
+        # the vacancies may be read, but "Ariza topshirish" says the same
+        self.assertSent(await self.press(self.USER, f"vc:a:{self.vacancy}"), "4 kun kuting")
+        self.assertIsNone(await db.get_draft(self.USER))
 
     async def test_no_show_candidate_may_apply_again_at_once(self):
         await self._rejected("no_show", 0.1)
-        self.assertSent(await self.send(self.USER, text="/start"), "Shunga rozimisiz")
+        self.assertSent(await self.send(self.USER, text="/start"), f"vc:o:{self.vacancy}")
 
     async def test_after_a_week_the_candidate_may_apply_again(self):
         await self._rejected("rejected", 7.1)
-        self.assertSent(await self.send(self.USER, text="/start"), "Shunga rozimisiz")
+        self.assertSent(await self.send(self.USER, text="/start"), f"vc:o:{self.vacancy}")
 
     async def test_unblocked_user_may_apply_at_once(self):
         app_id = await db.create_application(self.USER, "Ali Valiyev", "+998901234567", None)
         await db.decide_application(app_id, "blocked")
         self.assertEqual(await self.send(self.USER, text="/start"), [])
         self.assertTrue(await db.unblock_user(self.USER))
-        self.assertSent(await self.send(self.USER, text="/start"), "Shunga rozimisiz")
+        self.assertSent(await self.send(self.USER, text="/start"), f"vc:o:{self.vacancy}")
 
     async def test_invited_candidate_sees_the_pending_message(self):
         app_id = await db.create_application(self.USER, "Ali Valiyev", "+998901234567", None)

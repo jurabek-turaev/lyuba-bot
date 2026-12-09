@@ -114,6 +114,34 @@ async def init_db():
             )
         """)
 
+        # "Kompaniya haqida": the sections candidates see (handlers/company.py)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS company_info (
+                section TEXT PRIMARY KEY,
+                text TEXT,
+                photo_file_id TEXT,
+                buttons TEXT,
+                updated_at TEXT
+            )
+        """)
+        # Link buttons under a section, JSON [[label, url], ...]
+        if not await _column_exists(db, "company_info", "buttons"):
+            await db.execute("ALTER TABLE company_info ADD COLUMN buttons TEXT")
+
+        # Vacancies: a position wanted at one work place (handlers/vacancies.py).
+        # A closed vacancy keeps its description, so it can be opened again later.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS vacancies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                position_id INTEGER NOT NULL REFERENCES positions(id),
+                location_id INTEGER NOT NULL REFERENCES locations(id),
+                description TEXT,
+                is_open INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                UNIQUE (position_id, location_id)
+            )
+        """)
+
         await db.commit()
 
     await _migrate_catalog()
@@ -384,14 +412,18 @@ async def auto_close_attendance(attendance_id: int, check_out_time_str: str):
 
 
 async def get_month_attendance(year: int, month: int):
-    """
-    Berilgan oy uchun barcha davomat yozuvlarini xodim ma'lumotlari (jumladan
-    lavozim/bo'lim) bilan birga qaytaradi — services/excel.py shundan tabel yasaydi.
+    """Every attendance row of one month (see get_attendance_between)."""
+    last_day = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+    return await get_attendance_between(date(year, month, 1), date(year, month, last_day))
 
-    Arxivlangan (archived=1) yozuvlar ham kiritiladi, chunki bu funksiya oylik
-    arxivlash jarayonida oy TO'LIQ arxivlanishidan oldin ham, keyin ham chaqirilishi
-    mumkin. Kundalik /tabel joriy (arxivlanmagan) oyni so'raydi — u yozuvlar baribir
-    archived=0 bo'ladi, shuning uchun natija bir xil.
+
+async def get_attendance_between(start: date, end: date):
+    """
+    Barcha davomat yozuvlari start..end (ikkalasi ham kiradi) oralig'ida, xodim
+    ma'lumotlari (jumladan lavozim/bo'lim) bilan birga — services/excel.py shundan tabel yasaydi.
+
+    Arxivlangan (archived=1) yozuvlar ham kiritiladi: arxivlash ma'lumotni o'chirmaydi,
+    eski oylarning tabeli ham shu yerdan olinadi.
 
     Branch column: rows written before departments/locations moved to the database
     stored the factory DEPARTMENT name as the branch ("Haydovchi"). The migration
@@ -399,7 +431,6 @@ async def get_month_attendance(year: int, month: int):
     same work place is not listed twice ("Haydovchi, Zavod"). The old factory
     department names count too, also after a rename ("I.T.R xodimlari" -> "Rahbariyat").
     """
-    month_prefix = f"{year:04d}-{month:02d}"
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """SELECT a.user_id, a.full_name, e.username, e.department, p.name,
@@ -411,11 +442,19 @@ async def get_month_attendance(year: int, month: int):
                LEFT JOIN employees e ON e.user_id = a.user_id
                LEFT JOIN positions p ON p.id = e.position_id
                LEFT JOIN locations l ON l.id = a.location_id
-               WHERE a.work_date LIKE ?
+               WHERE a.work_date BETWEEN ? AND ?
                ORDER BY a.full_name, a.work_date""",
-            (*LEGACY_FACTORY_DEPARTMENTS, f"{month_prefix}%"),
+            (*LEGACY_FACTORY_DEPARTMENTS, start.isoformat(), end.isoformat()),
         )
         return await cursor.fetchall()
+
+
+async def get_first_work_date() -> date | None:
+    """The earliest day with an attendance record (the tabel calendar starts there), or None."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT MIN(work_date) FROM attendance")
+        row = await cursor.fetchone()
+    return date.fromisoformat(row[0]) if row and row[0] else None
 
 
 # ===========================
@@ -619,6 +658,9 @@ _HR_COLUMNS = [
     ("reschedule_request", "TEXT"),      # the candidate's wish when asking for another time
     ("reschedule_requested_at", "TEXT"),
     ("reject_reason", "TEXT"),           # internal only, never shown to the candidate
+    ("vacancy_id", "INTEGER"),           # the open vacancy the candidate applied to
+    ("location_id", "INTEGER"),          # the vacancy's work place (Savdo shop or Zavod)
+    ("arrived_at", "TEXT"),              # the candidate pressed "Suhbatga keldim" on the interview day
 ]
 
 _APPLICATION_SELECT = """
@@ -629,7 +671,8 @@ _APPLICATION_SELECT = """
            start_availability, resume_data, resume_file_id, resume_file_name, resume_file_type,
            card_message_id, interview_at, interview_place, interview_location_id, interview_note,
            invited_at, reminder_sent_at, result_asked_at, reschedule_request, reschedule_requested_at,
-           reject_reason
+           reject_reason, vacancy_id, location_id, arrived_at,
+           (SELECT name FROM locations WHERE id = applications.location_id) AS location
     FROM applications
 """
 
@@ -751,6 +794,8 @@ async def submit_application(
     resume_file_id: str | None = None,
     resume_file_name: str | None = None,
     resume_file_type: str | None = None,
+    vacancy_id: int | None = None,
+    location_id: int | None = None,
 ):
     """
     Turn a finished form / upload into a pending application and delete the draft,
@@ -764,17 +809,20 @@ async def submit_application(
             f"""INSERT INTO applications (
                     user_id, full_name, phone, username, status, created_at, kind,
                     department_id, position_id, position, expected_salary, start_availability,
-                    resume_data, resume_file_id, resume_file_name, resume_file_type)
+                    resume_data, resume_file_id, resume_file_name, resume_file_type,
+                    vacancy_id, location_id)
                 SELECT ?, ?, ?, ?, 'pending', ?, ?,
                        ?, ?, COALESCE((SELECT name FROM positions WHERE id = ?),
                                       (SELECT name FROM departments WHERE id = ?)), ?, ?,
-                       ?, ?, ?, ?
+                       ?, ?, ?, ?,
+                       ?, ?
                 WHERE {_NO_ACTIVE_APPLICATION}""",
             (
                 user_id, full_name, phone, username, _now_str(), kind,
                 department_id, position_id, position_id, department_id, expected_salary, start_availability,
                 json.dumps(resume_data, ensure_ascii=False) if resume_data is not None else None,
                 resume_file_id, resume_file_name, resume_file_type,
+                vacancy_id, location_id,
                 user_id,
             ),
         )
@@ -928,7 +976,7 @@ async def invite_to_interview(app_id: int, interview_at: str, place: str,
         """UPDATE applications SET
                status = 'invited', interview_at = ?, interview_place = ?,
                interview_location_id = ?, interview_note = ?, invited_at = ?,
-               reminder_sent_at = NULL, result_asked_at = NULL,
+               reminder_sent_at = NULL, result_asked_at = NULL, arrived_at = NULL,
                reschedule_request = NULL, reschedule_requested_at = NULL
            WHERE id = ? AND status IN ('pending', 'invited')""",
         (interview_at, place, location_id, note, _now_str(), app_id),
@@ -957,6 +1005,15 @@ async def cancel_application(app_id: int) -> bool:
     return await _update_application(
         """UPDATE applications SET status = 'cancelled', decided_at = ?
            WHERE id = ? AND status IN ('pending', 'invited')""",
+        (_now_str(), app_id),
+    )
+
+
+async def mark_arrived(app_id: int) -> bool:
+    """The candidate came to the interview; False when already told (or not invited)."""
+    return await _update_application(
+        """UPDATE applications SET arrived_at = ?
+           WHERE id = ? AND status = 'invited' AND arrived_at IS NULL""",
         (_now_str(), app_id),
     )
 
@@ -1571,6 +1628,7 @@ async def delete_location(location_id: int) -> bool:
         if (await cursor.fetchone())[0]:
             return False
         await db.execute("DELETE FROM department_locations WHERE location_id = ?", (location_id,))
+        await db.execute("DELETE FROM vacancies WHERE location_id = ?", (location_id,))
         await db.execute("DELETE FROM locations WHERE id = ?", (location_id,))
         await db.commit()
         return True
@@ -1650,6 +1708,10 @@ async def delete_department(department_id: int) -> bool:
         if (await cursor.fetchone())[0]:
             return False
         await db.execute("DELETE FROM department_locations WHERE department_id = ?", (department_id,))
+        await db.execute(
+            "DELETE FROM vacancies WHERE position_id IN (SELECT id FROM positions WHERE department_id = ?)",
+            (department_id,),
+        )
         await db.execute("DELETE FROM positions WHERE department_id = ?", (department_id,))
         await db.execute("DELETE FROM departments WHERE id = ?", (department_id,))
         await db.commit()
@@ -1740,6 +1802,7 @@ async def delete_position(position_id: int) -> bool:
         )
         if (await cursor.fetchone())[0]:
             return False
+        await db.execute("DELETE FROM vacancies WHERE position_id = ?", (position_id,))
         await db.execute("DELETE FROM positions WHERE id = ?", (position_id,))
         await db.commit()
         return True
@@ -1854,3 +1917,121 @@ async def get_switch_audience():
                 ACTIVE_STATUSES,
             )
             return await cursor.fetchall()
+
+# =====================================
+# "Kompaniya haqida": section shown to candidates
+# =====================================
+COMPANY_COLUMNS = ("text", "photo_file_id", "buttons")
+
+
+async def get_company_section(section: str):
+    """
+    (text, photo_file_id, buttons) of a section, or None while the admin has not touched it.
+    buttons is a list of [label, url] (empty when there are none).
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT text, photo_file_id, buttons FROM company_info WHERE section = ?", (section,)
+        )
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    text, photo_file_id, buttons = row
+    return text, photo_file_id, json.loads(buttons) if buttons else []
+
+
+async def set_company_buttons(section: str, buttons: list):
+    """Link buttons of a section: [[label, url], ...]; an empty list removes them."""
+    await set_company_field(section, "buttons", json.dumps(buttons, ensure_ascii=False) if buttons else None)
+
+
+async def set_company_field(section: str, column: str, value: str | None):
+    """Saves one field of a section (text, photo or buttons); the others are kept."""
+    if column not in COMPANY_COLUMNS:
+        raise ValueError(column)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            f"""INSERT INTO company_info (section, {column}, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(section) DO UPDATE SET {column} = excluded.{column}, updated_at = excluded.updated_at""",
+            (section, value, _now_str()),
+        )
+        await db.commit()
+
+
+async def clear_company_section(section: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM company_info WHERE section = ?", (section,))
+        await db.commit()
+
+
+# ===========================
+# Vacancies: a position wanted at one work place
+# ===========================
+_VACANCY_SELECT = """
+    SELECT v.id, v.position_id, p.name, p.department_id, d.name, v.location_id, l.name,
+           v.description, v.is_open,
+           p.is_active = 1 AND d.is_active = 1 AND l.is_active = 1 AS active
+    FROM vacancies v
+    JOIN positions p ON p.id = v.position_id
+    JOIN departments d ON d.id = p.department_id
+    JOIN locations l ON l.id = v.location_id
+"""
+
+
+async def list_vacancies():
+    """
+    Every vacancy: (id, position_id, position, department_id, department, location_id,
+    location, description, is_open, active); open ones first, then by department and position.
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(_VACANCY_SELECT + " ORDER BY v.is_open DESC, d.id, p.id, l.id")
+        return await cursor.fetchall()
+
+
+async def get_vacancy(vacancy_id: int):
+    """One vacancy row (see list_vacancies), or None."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(_VACANCY_SELECT + " WHERE v.id = ?", (vacancy_id,))
+        return await cursor.fetchone()
+
+
+async def find_vacancy(position_id: int, location_id: int) -> int | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT id FROM vacancies WHERE position_id = ? AND location_id = ?", (position_id, location_id)
+        )
+        row = await cursor.fetchone()
+        return row[0] if row else None
+
+
+async def create_vacancy(position_id: int, location_id: int) -> tuple[int, bool]:
+    """(id, created): a new closed vacancy, or the existing one for this position and place."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """INSERT OR IGNORE INTO vacancies (position_id, location_id, created_at)
+               VALUES (?, ?, ?)""",
+            (position_id, location_id, _now_str()),
+        )
+        await db.commit()
+        if cursor.rowcount == 1:
+            return cursor.lastrowid, True
+    return await find_vacancy(position_id, location_id), False
+
+
+async def set_vacancy_description(vacancy_id: int, description: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE vacancies SET description = ? WHERE id = ?", (description, vacancy_id))
+        await db.commit()
+
+
+async def set_vacancy_open(vacancy_id: int, is_open: bool):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE vacancies SET is_open = ? WHERE id = ?", (1 if is_open else 0, vacancy_id))
+        await db.commit()
+
+
+async def delete_vacancy(vacancy_id: int):
+    """Applications keep their position and work place: only the vacancy goes."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM vacancies WHERE id = ?", (vacancy_id,))
+        await db.commit()

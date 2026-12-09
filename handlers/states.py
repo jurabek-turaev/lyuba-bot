@@ -43,3 +43,15 @@ async def reset_keep_branch(state: FSMContext):
     data = await state.get_data()
     await state.set_data({"location_id": data.get("location_id")})
     await state.set_state(None)
+
+
+class CompanyState(StatesGroup):
+    """Admin: entering a "Kompaniya haqida" section (handlers/company.py)."""
+    entering_text = State()
+    entering_photo = State()
+    entering_buttons = State()  # link buttons: "Label - link", one per line
+
+
+class VacancyState(StatesGroup):
+    """Admin: writing a vacancy's description (handlers/vacancies.py)."""
+    entering_description = State()

@@ -2,9 +2,14 @@
 Candidate side of the hiring flow.
 
 /start (anybody who is not an employee):
-    consent -> "📝 Rezyume yaratish": the form, the bot makes a PDF resume
-            or "📎 Tayyor rezyume yuborish": own file + name, phone, position, salary
-    -> preview (send / edit a section / cancel) -> the admin gets a card
+    greeting + keyboard -> open vacancies ("Sotuvchi — Eski bozor", handlers/vacancies.py)
+    -> a vacancy: its description + "📝 Ariza topshirish"
+    -> consent -> "📝 Rezyume yaratish": the form, the bot makes a PDF resume
+               or "📎 Tayyor rezyume yuborish": own file + name, phone, salary
+    -> preview (send / edit a section / change the vacancy / cancel) -> the admin gets a card
+
+The vacancy answers the department and position (and gives the work place); it is
+checked again when the application is sent, since the admin may close it meanwhile.
 
 Where the candidate is in the form lives in the DATABASE (application_drafts:
 step + answers), not in FSM memory: a restart never loses a half-filled form,
@@ -27,19 +32,20 @@ from typing import Callable
 from aiogram import Bot, F, Router, types
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     BufferedInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    LinkPreviewOptions,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove,
 )
 
 import database as db
 from services import bot_switch, hr_format
+from services import vacancy as vacancies
 from services.resume_pdf import ResumeRenderError, render_resume_pdf
 
 from .application import (
@@ -51,6 +57,7 @@ from .application import (
     remaining_cooldown,
     send_application_card,
 )
+from .company import BTN_VACANCIES, candidate_menu, send_welcome
 
 logger = logging.getLogger(__name__)
 
@@ -219,32 +226,17 @@ def _more(loop: str, again: str):
     return apply
 
 
-async def _department_options(data):
-    return [(str(dept_id), name) for dept_id, name, *_ in await db.list_departments(active_only=True)]
+def _set_vacancy(data: dict, vacancy) -> None:
+    """The chosen vacancy answers the old department / position questions."""
+    data.update(vacancy_id=vacancy.id, department_id=vacancy.department_id, department=vacancy.department,
+                position_id=vacancy.position_id, position=vacancy.position,
+                location_id=vacancy.location_id, location=vacancy.location)
 
 
-async def _position_options(data):
-    if data.get("department_id") is None:
-        return []
-    return [(str(pos_id), name) for pos_id, name, _ in await db.list_positions(data["department_id"])]
-
-
-async def _apply_department(data, value):
-    """
-    A department without positions works as before positions existed: the
-    department's name stands for the position and the position question is skipped.
-    """
-    data["department_id"], data["department"] = value
-    data.pop("position_id", None)
-    data["position"] = None
-    if not await db.list_positions(data["department_id"]):
-        data["position"] = data["department"]
-        return following(data, "position")
-    return None
-
-
-def _apply_position(data, value):
-    data["position_id"], data["position"] = value
+def _vacancy_label(data: dict) -> str:
+    if data.get("position") and data.get("location"):
+        return f"{data['position']} — {data['location']}"
+    return data.get("position") or "—"
 
 
 def _apply_experience(data, value):
@@ -271,8 +263,8 @@ def _p(text):
 
 
 STEPS_LIST = [
-    Step("consent", _p(
-        "Assalomu alaykum! <b>Lyuba</b> kompaniyasining ishga qabul qilish botiga xush kelibsiz.\n\n"
+    Step("consent", lambda data: (
+        (f"💼 <b>{escape(_vacancy_label(data))}</b>\n\n" if data.get("position") else "") +
         "Ariza yuborish uchun shaxsiy ma'lumotlaringiz kerak bo'ladi: ism, telefon, tug'ilgan sana, "
         "rasm, ma'lumotingiz va ish tajribangiz. Ular faqat ishga qabul qilish uchun ishlatiladi "
         "va boshqalarga berilmaydi. Ishga qabul qilinmagan nomzodlarning ma'lumotlari 1 yildan "
@@ -304,11 +296,6 @@ STEPS_LIST = [
     Step("photo", _p("📷 Rezyume uchun rasmingizni yuboring (3×4, yuzingiz aniq ko'rinsin)."),
          input="photo", skip=True, section="personal"),
 
-    Step("department", _p("🏢 Qaysi bo'limga ariza topshiryapsiz?"), input="choice",
-         options=_department_options, apply=_apply_department, section="position"),
-    Step("position", lambda data: f"🏢 Bo'lim: <b>{escape(data.get('department') or '—')}</b>\n\n"
-                                  "💼 Qaysi lavozimga ariza topshiryapsiz?",
-         input="choice", options=_position_options, apply=_apply_position, counts=False, section="position"),
     Step("expected_salary", _p(
         "💰 Qancha oylik maosh kutyapsiz? So'mda yozing.\nMasalan: <i>5 000 000</i>\n\n"
         "<i>Bu faqat adminga ko'rinadi, rezyumega yozilmaydi.</i>"),
@@ -379,23 +366,28 @@ STEPS = {step.key: step for step in STEPS_LIST}
 COMMON_FLOW = ["consent", "choose"]
 FORM_FLOW = [
     "full_name", "birth_date", "gender", "phone", "city", "marital_status", "photo",
-    "department", "position", "expected_salary", "start_availability",
+    "expected_salary", "start_availability",
     "education_level", "edu_institution", "edu_specialty", "edu_year", "edu_more",
     "has_experience", "job_company", "job_position", "job_start", "job_end", "job_more",
     "lang_name", "lang_level", "lang_more", "computer_skills", "driver_license", "about",
     "preview",
 ]
-UPLOAD_FLOW = ["up_file", "full_name", "phone", "department", "position", "expected_salary", "start_availability",
-               "preview"]
+UPLOAD_FLOW = ["up_file", "full_name", "phone", "expected_salary", "start_availability", "preview"]
 
 SECTIONS = {
-    db.KIND_FORM: [("personal", "👤 Shaxsiy ma'lumotlar"), ("position", "💼 Lavozim va maosh"),
+    db.KIND_FORM: [("vacancy", "💼 Vakansiyani almashtirish"),
+                   ("personal", "👤 Shaxsiy ma'lumotlar"), ("position", "💰 Maosh va ishga chiqish"),
                    ("education", "🎓 Ma'lumoti"), ("experience", "🏢 Ish tajribasi"),
                    ("skills", "🗣 Tillar va ko'nikmalar")],
-    db.KIND_UPLOAD: [("file", "📎 Rezyume fayli"), ("personal", "👤 Ism va telefon"),
-                     ("position", "💼 Lavozim va maosh")],
+    db.KIND_UPLOAD: [("vacancy", "💼 Vakansiyani almashtirish"),
+                     ("file", "📎 Rezyume fayli"), ("personal", "👤 Ism va telefon"),
+                     ("position", "💰 Maosh va ishga chiqish")],
 }
 SECTION_LISTS = {"education": ["education"], "experience": ["jobs"], "skills": ["languages"]}
+
+
+# Questions of the old flow: the department and the position come from the vacancy now
+REMOVED_STEPS = {"department", "position"}
 
 
 def flow(data: dict) -> list:
@@ -433,10 +425,12 @@ class Draft:
         if row is None or row[1] is None:
             return None
         _kind, step, data, _ = row
-        if step == "position" and data.get("department_id") is None:
-            # A form saved before positions existed, waiting at the old
-            # "position" (= department) question: it asks the department now
-            step = "department"
+        if step in REMOVED_STEPS:
+            # A form saved at the old department / position question: those come from
+            # the vacancy now (chosen again when it has none), the form goes on after them
+            step = "expected_salary"
+        if REMOVED_STEPS & set(data.get("_history", [])):
+            data["_history"] = [key for key in data["_history"] if key not in REMOVED_STEPS]
         return cls(user_id, step, data)
 
     async def save(self):
@@ -541,10 +535,6 @@ async def show_step(bot: Bot, draft: Draft, notice: str | None = None) -> None:
 
     rows = []
     options = await _options(step, draft.data)
-    if step.key == "department" and not options:
-        text += "\n\n⚠️ Hozircha bo'sh lavozimlar ro'yxati kiritilmagan. Keyinroq /start bosing."
-    elif step.key == "position" and not options:
-        text += "\n\n⚠️ Bu bo'limda hozir bo'sh lavozim yo'q. Orqaga qaytib boshqa bo'limni tanlang."
     per_row = 1 if any(len(label) > 18 for _, label in options) else 2
     for i in range(0, len(options), per_row):
         rows.append([_button(label, step.key, code) for code, label in options[i: i + per_row]])
@@ -596,7 +586,7 @@ def _private_lines(data: dict) -> str:
     department = data.get("department")
     line = (f"🏢 Bo'lim: <b>{escape(department)}</b>\n"
             if department and department != data.get("position") else "")
-    return (line + f"💼 Lavozim: <b>{escape(data.get('position') or '—')}</b>\n"
+    return (line + f"💼 Vakansiya: <b>{escape(_vacancy_label(data))}</b>\n"
             f"💰 Kutilayotgan maosh: <b>{hr_format.money(data.get('expected_salary'))}</b>\n"
             f"🗓 Ishga chiqish: <b>{escape(data.get('start_availability') or '—')}</b>")
 
@@ -679,7 +669,14 @@ async def _send_application(bot: Bot, callback: types.CallbackQuery, draft: Draf
     data = draft.data
     user = callback.from_user
     upload = data.get("_kind") == db.KIND_UPLOAD
-    required = ["full_name", "phone", "department_id", "expected_salary"] + (["resume_file_id"] if upload else [])
+    vacancy = await vacancies.get_open(data.get("vacancy_id"))
+    if vacancy is None:
+        # closed while the form was being filled (or a form from before vacancies)
+        await callback.answer("Bu vakansiya yopilgan. Boshqasini tanlang — anketangiz saqlanadi.", show_alert=True)
+        await send_vacancies(bot, user.id, notice="💼 Anketangizni yuborish uchun vakansiyani tanlang:")
+        return
+    _set_vacancy(data, vacancy)  # names may have been changed by the admin since
+    required = ["full_name", "phone", "expected_salary"] + (["resume_file_id"] if upload else [])
     if any(data.get(field) is None for field in required):
         await callback.answer("Anketada ma'lumot yetishmayapti. «Tahrirlash» orqali to'ldiring.", show_alert=True)
         return
@@ -688,7 +685,8 @@ async def _send_application(bot: Bot, callback: types.CallbackQuery, draft: Draf
         user.id, user.username,
         kind=db.KIND_UPLOAD if upload else db.KIND_FORM,
         full_name=data["full_name"], phone=data["phone"],
-        department_id=data["department_id"], position_id=data.get("position_id"),
+        department_id=vacancy.department_id, position_id=vacancy.position_id,
+        vacancy_id=vacancy.id, location_id=vacancy.location_id,
         expected_salary=data["expected_salary"],
         start_availability=data.get("start_availability"),
         resume_data=None if upload else _answers(data),
@@ -738,34 +736,44 @@ async def _drop_buttons(callback: types.CallbackQuery, answer: str | None = None
         pass
 
 
-async def _start_new(bot: Bot, user_id: int) -> None:
-    draft = Draft(user_id, "consent", {})
-    await draft.save()
-    await show_step(bot, draft)
+async def _why_not_apply(user_id: int) -> str | None:
+    """
+    Why the user cannot start an application now, or None when they can.
+    "" for a blocked user: blocked users get no answer at all.
+    """
+    if await db.get_active_application(user_id) is not None:
+        return PENDING_TEXT
+    latest = await db.get_latest_application(user_id)
+    if latest is not None:
+        _, status, decided_at = latest
+        if status == db.STATUS_BLOCKED:
+            return ""
+        if status == db.STATUS_REJECTED:  # a no-show candidate may apply again at once
+            left = remaining_cooldown(decided_at)
+            if left.total_seconds() > 0:
+                return ("❌ Oldingi arizangiz rad etilgan.\n"
+                        f"Qayta ariza yuborish uchun {format_duration(left)} kuting.")
+    return None
 
 
 @router.message(Command("start"), Unapproved())
-async def start(message: types.Message, state: FSMContext, bot: Bot):
+async def start(message: types.Message, state: FSMContext, bot: Bot, command: CommandObject):
     await state.clear()
     user_id = message.from_user.id
+
+    latest = await db.get_latest_application(user_id)
+    if latest is not None and latest[1] == db.STATUS_BLOCKED:
+        return  # blocked users get no answer at all
+    await send_welcome(message)
 
     active = await db.get_active_application(user_id)
     if active is not None:
         await _show_status(message, active)
         return
-    latest = await db.get_latest_application(user_id)
-    if latest is not None:
-        _, status, decided_at = latest
-        if status == db.STATUS_BLOCKED:
-            return  # blocked users get no answer at all
-        if status == db.STATUS_REJECTED:  # a no-show candidate may apply again at once
-            left = remaining_cooldown(decided_at)
-            if left.total_seconds() > 0:
-                await message.answer(
-                    "❌ Oldingi arizangiz rad etilgan.\n"
-                    f"Qayta ariza yuborish uchun {format_duration(left)} kuting."
-                )
-                return
+    reason = await _why_not_apply(user_id)
+    if reason:
+        await message.answer(reason)
+        return
 
     draft = await Draft.load(user_id)
     if draft is not None and draft.step not in ("consent", "choose"):
@@ -777,7 +785,14 @@ async def start(message: types.Message, state: FSMContext, bot: Bot):
             ]]),
         )
         return
-    await _start_new(bot, user_id)
+
+    # a shared vacancy link (t.me/<bot>?start=v12) opens that vacancy
+    wanted = await vacancies.get_open(vacancies.deep_link_id(command.args))
+    if wanted is not None:
+        text, markup = _vacancy_screen(wanted)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML", link_preview_options=NO_PREVIEW)
+        return
+    await send_vacancies(bot, user_id, quiet=True)
 
 
 async def _show_status(message: types.Message, app: dict) -> None:
@@ -799,12 +814,133 @@ async def start_choice(callback: types.CallbackQuery, bot: Bot):
     user_id = callback.from_user.id
     draft = await Draft.load(user_id)
     if callback.data == "rs:continue" and draft is not None:
+        if await vacancies.get_open(draft.data.get("vacancy_id")) is None:
+            # a form from before vacancies, or its vacancy was closed: the form waits for a new one
+            await send_vacancies(bot, user_id, notice="💼 Anketangizni davom ettirish uchun vakansiyani tanlang:")
+            return
         await show_step(bot, draft)  # the question moves down, under the /start
     else:
         if draft is not None:
             await _clear_screen(bot, draft)
         await db.delete_draft(user_id)
-        await _start_new(bot, user_id)
+        await send_vacancies(bot, user_id)
+
+
+# ===========================
+# Open vacancies: the list, a vacancy, "Ariza topshirish"
+# ===========================
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+VACANCIES_TITLE = "💼 <b>Bo'sh ish o'rinlari</b>\n\nO'zingizga mos ish o'rnini tanlang 👇"
+NO_VACANCIES_TEXT = "Hozircha bo'sh ish o'rinlari yo'q. Keyinroq qayta kiring."
+
+
+def _vacancy_list_screen(open_vacancies: list, notice: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
+    rows = [[InlineKeyboardButton(text=v.label, callback_data=f"vc:o:{v.id}")] for v in open_vacancies]
+    text = f"{notice}\n\n{VACANCIES_TITLE}" if notice else VACANCIES_TITLE
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _vacancy_screen(vacancy) -> tuple[str, InlineKeyboardMarkup]:
+    return vacancies.candidate_card(vacancy), InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📝 Ariza topshirish", callback_data=f"vc:a:{vacancy.id}")],
+        [InlineKeyboardButton(text="◀️ Barcha vakansiyalar", callback_data="vc:l")],
+    ])
+
+
+async def send_vacancies(bot: Bot, chat_id: int, notice: str | None = None, quiet: bool = False) -> None:
+    """The list of open vacancies as a new message. quiet: say nothing when there are none (/start)."""
+    open_vacancies = await vacancies.list_open()
+    if not open_vacancies:
+        if not quiet:
+            await bot.send_message(chat_id, NO_VACANCIES_TEXT, reply_markup=await candidate_menu())
+        return
+    text, markup = _vacancy_list_screen(open_vacancies, notice)
+    await bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML")
+
+
+async def _show_in_place(callback: types.CallbackQuery, text: str, markup: InlineKeyboardMarkup | None) -> None:
+    """The list and a vacancy replace each other in one message."""
+    try:
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML",
+                                         link_preview_options=NO_PREVIEW)
+    except TelegramBadRequest:
+        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML",
+                                      link_preview_options=NO_PREVIEW)
+
+
+@router.message(F.text == BTN_VACANCIES, Unapproved())
+async def vacancies_button(message: types.Message, bot: Bot):
+    if await _why_not_apply(message.from_user.id) == "":
+        return  # blocked
+    await send_vacancies(bot, message.chat.id)
+
+
+async def _list_in_place(callback: types.CallbackQuery) -> None:
+    open_vacancies = await vacancies.list_open()
+    if not open_vacancies:
+        await _show_in_place(callback, NO_VACANCIES_TEXT, None)
+    else:
+        await _show_in_place(callback, *_vacancy_list_screen(open_vacancies))
+
+
+@router.callback_query(F.data == "vc:l", Unapproved())
+async def vacancy_list(callback: types.CallbackQuery):
+    await _list_in_place(callback)
+    await callback.answer()
+
+
+async def _closed(callback: types.CallbackQuery) -> None:
+    await callback.answer("Bu vakansiya yopilgan.", show_alert=True)
+    await _list_in_place(callback)
+
+
+@router.callback_query(F.data.startswith("vc:o:"), Unapproved())
+async def vacancy_opened(callback: types.CallbackQuery):
+    vacancy = await vacancies.get_open(_number(callback.data))
+    if vacancy is None:
+        await _closed(callback)
+        return
+    await _show_in_place(callback, *_vacancy_screen(vacancy))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("vc:a:"), Unapproved())
+async def vacancy_apply(callback: types.CallbackQuery, bot: Bot):
+    user_id = callback.from_user.id
+    vacancy = await vacancies.get_open(_number(callback.data))
+    if vacancy is None:
+        await _closed(callback)
+        return
+    reason = await _why_not_apply(user_id)
+    if reason is not None:
+        await callback.answer()
+        if reason:
+            await bot.send_message(user_id, reason)
+        return
+    await callback.answer()
+    try:  # the vacancy stays readable; its buttons go, so the same tap cannot start twice
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+    draft = await Draft.load(user_id)
+    notice = None
+    if draft is None or draft.step in ("consent", "choose"):
+        if draft is not None:
+            await _clear_screen(bot, draft)
+        draft = Draft(user_id, "consent", {})
+    else:
+        # a form in progress keeps its answers: only the vacancy changes
+        notice = f"💼 Vakansiya: <b>{escape(vacancy.label)}</b>\nAnketangiz davom etadi."
+    _set_vacancy(draft.data, vacancy)
+    await draft.save()
+    await show_step(bot, draft, notice)
+
+
+def _number(callback_data: str) -> int | None:
+    """"vc:o:12" -> 12; None for malformed data."""
+    tail = callback_data.rsplit(":", 1)[-1]
+    return int(tail) if tail.isdigit() else None
 
 
 @router.callback_query(F.data.startswith("rw:"), Unapproved())
@@ -890,9 +1026,7 @@ async def on_button(callback: types.CallbackQuery, bot: Bot):
         data["_kind"] = db.KIND_UPLOAD if code == "upload" else db.KIND_FORM
         draft.go(following(data, "choose"))
     else:
-        if key in ("department", "position"):
-            value = (int(code), label)
-        elif step.loop or key == "has_experience":
+        if step.loop or key == "has_experience":
             value = code
         elif key == "job_end":
             value = "present"
@@ -927,6 +1061,10 @@ async def _preview_button(callback: types.CallbackQuery, bot: Bot, draft: Draft,
     elif code == "pv":
         await callback.message.edit_reply_markup(reply_markup=_preview_keyboard())
         await callback.answer()
+    elif code == "e_vacancy":
+        await callback.message.edit_reply_markup(reply_markup=_preview_keyboard())
+        await callback.answer()
+        await send_vacancies(bot, draft.user_id, notice="💼 Yangi vakansiyani tanlang — anketangiz saqlanadi:")
     elif code.startswith("e_"):
         section = code[2:]
         keys = [k for k in flow(data) if STEPS[k].section == section]
@@ -972,7 +1110,7 @@ async def on_message(message: types.Message, bot: Bot):
 
     if step.input == "contact":
         if message.text == BACK_TEXT:
-            hide = await message.answer("↩️", reply_markup=ReplyKeyboardRemove())
+            hide = await message.answer("↩️", reply_markup=await candidate_menu())
             data.setdefault("_trash", []).append(hide.message_id)
             draft.back()
             await draft.save()
@@ -985,7 +1123,7 @@ async def on_message(message: types.Message, bot: Bot):
             return
         data["phone"] = "+" + "".join(ch for ch in contact.phone_number if ch.isdigit())
         # the contact keyboard is removed by a message; it is deleted with the question
-        hide = await message.answer("✅ Raqam qabul qilindi.", reply_markup=ReplyKeyboardRemove())
+        hide = await message.answer("✅ Raqam qabul qilindi.", reply_markup=await candidate_menu())
         data.setdefault("_trash", []).append(hide.message_id)
         await _advance(bot, draft, step, None, "✅ Raqam qabul qilindi.")
         return

@@ -104,6 +104,8 @@ def status_line(app: dict) -> str:
                 f"{escape(app['interview_place'] or '—')}")
         if app["reschedule_request"]:
             line += f"\n🔁 Kadr boshqa vaqt so'radi: «{escape(app['reschedule_request'][:200])}»"
+        if app["arrived_at"]:
+            line += f"\n🙋 Kadr keldi: {app['arrived_at'][11:16]}"
         return line
     if status == db.STATUS_REJECTED:
         reason = f" · sabab: {escape(app['reject_reason'])}" if app["reject_reason"] else ""
@@ -124,7 +126,10 @@ async def build_card_text(app: dict) -> str:
         title += f" · {escape(app['position'])}"
         if app["department"] and app["position_id"] is not None and app["department"] != app["position"]:
             title += f" ({escape(app['department'])})"
-    lines = [title, ""]
+    lines = [title]
+    if app["location"]:
+        lines.append(f"📍 {escape(app['location'])}")
+    lines.append("")
 
     form = app["resume_data"] or {}
     person = f"👤 <b>{escape(app['full_name'])}</b>"
@@ -207,7 +212,7 @@ async def send_application_card(bot: Bot, app_id: int) -> None:
         try:
             message = await _send_resume(bot, app, app["resume_file_id"], text, markup)
         except TelegramAPIError as error:
-            if bot_switch.old_bot is not None and bot_switch._foreign_file(error):
+            if bot_switch.old_bot is not None and bot_switch.foreign_file(error):
                 message = await _resend_old_bot_resume(bot, app, text, markup)
             else:
                 logger.exception("Could not send the resume file of application #%s", app_id)
@@ -507,9 +512,29 @@ async def unblock_applicant(message: types.Message, command: CommandObject):
 # ===========================
 # Everything else from unapproved users (must stay LAST in this router)
 # ===========================
+async def _answer_invited(message: types.Message, app_id: int):
+    """An invited candidate writes something: the interview details again, not "under review"."""
+    from .interview import candidate_keyboard  # interview imports this module
+
+    app = await db.get_application_details(app_id)
+    if not app or not app["interview_at"]:
+        await message.answer(PENDING_TEXT)
+        return
+    lat, lon = await hr_messages.place_point(app)
+    contact = await hr_messages.load_contact()
+    text = hr_messages.invited_status(app["interview_at"], app["interview_place"] or "—", lat, lon,
+                                      app["interview_note"], contact)
+    upcoming = app["interview_at"][:10] >= datetime.now().strftime("%Y-%m-%d")
+    await message.answer(text, parse_mode="HTML", disable_web_page_preview=True,
+                         reply_markup=candidate_keyboard(app_id, contact) if upcoming else None)
+
+
 @router.message(Unapproved())
 async def unapproved_message(message: types.Message):
     latest = await db.get_latest_application(message.from_user.id)
+    if latest is not None and latest[1] == db.STATUS_INVITED:
+        await _answer_invited(message, latest[0])
+        return
     if latest is not None and latest[1] in db.ACTIVE_STATUSES:
         await message.answer(PENDING_TEXT)
         return

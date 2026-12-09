@@ -112,13 +112,14 @@ class MigrationTests(FlowTestCase):
 class RegistrationTests(FlowTestCase):
     async def test_application_approval_and_department_choice(self):
         user = 2001
-        self.assertSent(await self.send(user, text="/start"), "rf:consent:y")
+        vacancy = await self.open_vacancy("Haydovchi", "Haydovchi")
+        self.assertSent(await self.send(user, text="/start"), f"vc:o:{vacancy}")
+        self.assertSent(await self.press(user, f"vc:a:{vacancy}"), "rf:consent:y")
         await self.press(user, "rf:consent:y")
         self.assertSent(await self.press(user, "rf:choose:upload"), "Rezyume faylingizni")
         await self.send(user, document={"file_id": "cv", "file_unique_id": "cv", "file_name": "cv.pdf"})
         await self.send(user, text="Valiyev Ali")
         await self.send(user, contact={"phone_number": "998901234567", "first_name": "Ali", "user_id": user})
-        await self.press(user, f"rf:department:{await self.department_id('Haydovchi')}")
         await self.send(user, text="4 000 000")
         self.assertSent(await self.press(user, "rf:start_availability:0"), "rf:preview:send")
 

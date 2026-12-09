@@ -12,6 +12,7 @@ from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery,
     DeleteMessage,
@@ -27,9 +28,9 @@ from aiogram.methods import (
     SendVideoNote,
 )
 from aiogram.types import (
-    BufferedInputFile,
     Chat,
     ChatFullInfo,
+    InputFile,
     Document,
     Message,
     PhotoSize,
@@ -91,7 +92,9 @@ class FakeSession(BaseSession):
         elif isinstance(method, (SendDocument, SendPhoto)):
             is_doc = isinstance(method, SendDocument)
             media = method.document if is_doc else method.photo
-            uploaded = isinstance(media, BufferedInputFile)
+            uploaded = isinstance(media, InputFile)  # a new file (bytes or a path), not a file_id
+            if not uploaded and str(media).startswith("foreign"):  # a file_id of another bot
+                raise TelegramBadRequest(method=method, message="Bad Request: wrong file identifier/HTTP URL specified")
             file_id = f"uploaded-{media.filename}" if uploaded else media
             self.log.append({"type": "doc" if is_doc else "photo", "chat": method.chat_id, "file": file_id,
                              "uploaded": uploaded, "caption": method.caption,
@@ -238,6 +241,23 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     async def department_id(name: str) -> int:
         return (await db.get_department_by_name(name))[0]
+
+    async def open_vacancy(self, department: str = "Savdo", position: str = "Sotuvchi",
+                           location: str | None = None, description: str = "Vazifalar: savdo.") -> int:
+        """An open vacancy (the position is created when missing); the first work place by default."""
+        from services import placement
+
+        department_id = await self.department_id(department)
+        names = {name: position_id for position_id, name, _ in await db.list_positions(department_id)}
+        position_id = names.get(position) or (await db.create_positions(department_id, [position]))[0]
+        if location is None:
+            location_id = (await placement.department_locations(department_id))[0].id
+        else:
+            location_id = await self.location_id(location)
+        vacancy_id, _ = await db.create_vacancy(position_id, location_id)
+        await db.set_vacancy_description(vacancy_id, description)
+        await db.set_vacancy_open(vacancy_id, True)
+        return vacancy_id
 
     async def query(self, sql: str, *params):
         import aiosqlite
