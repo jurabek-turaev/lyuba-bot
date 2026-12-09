@@ -12,6 +12,7 @@ from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery,
     DeleteMessage,
@@ -92,6 +93,8 @@ class FakeSession(BaseSession):
             is_doc = isinstance(method, SendDocument)
             media = method.document if is_doc else method.photo
             uploaded = isinstance(media, InputFile)  # a new file (bytes or a path), not a file_id
+            if not uploaded and str(media).startswith("foreign"):  # a file_id of another bot
+                raise TelegramBadRequest(method=method, message="Bad Request: wrong file identifier/HTTP URL specified")
             file_id = f"uploaded-{media.filename}" if uploaded else media
             self.log.append({"type": "doc" if is_doc else "photo", "chat": method.chat_id, "file": file_id,
                              "uploaded": uploaded, "caption": method.caption,

@@ -18,6 +18,7 @@ preview, clear. The text keeps the admin's formatting (bold, italic, links): it 
 This router must be included BEFORE handlers/resume.py: during the form every message
 is taken as an answer, so the section buttons must be caught first.
 """
+import logging
 import re
 from html import escape
 from urllib.parse import urlparse
@@ -27,6 +28,7 @@ from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     InlineKeyboardButton, InlineKeyboardMarkup,
     KeyboardButton, LinkPreviewOptions,
     ReplyKeyboardMarkup, ReplyKeyboardRemove,
@@ -34,10 +36,12 @@ from aiogram.types import (
 
 import database as db
 from config import OWNER_ID
-from services import hr_messages
+from services import bot_switch, hr_messages
 from services import vacancy as vacancies
 
 from .states import CompanyState
+
+logger = logging.getLogger(__name__)
 
 router = Router()
 router.message.filter(F.chat.type == "private")
@@ -172,6 +176,29 @@ async def send_welcome(message: types.Message) -> None:
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
+async def _send_photo(bot: Bot, chat_id: int, section: str, photo: str, **kwargs) -> bool:
+    """
+    Sends the section's photo. A file_id works only in the bot it was uploaded to: a photo
+    of another bot (the old bot, or a database copied from another bot) is downloaded and
+    uploaded again, and the new file_id is saved. False when that is impossible too.
+    """
+    try:
+        await bot.send_photo(chat_id, photo=photo, **kwargs)
+        return True
+    except TelegramBadRequest as error:
+        if not bot_switch.foreign_file(error):
+            raise
+    try:
+        content = await bot_switch.download(bot, photo)
+    except TelegramAPIError as error:
+        logger.warning("[company] the photo of %r belongs to another bot and cannot be fetched (%s): "
+                       "upload it again in «Kompaniya haqida»", section, error)
+        return False
+    sent = await bot.send_photo(chat_id, photo=BufferedInputFile(content, "photo.jpg"), **kwargs)
+    await db.set_company_field(section, "photo_file_id", sent.photo[-1].file_id)
+    return True
+
+
 async def send_section(bot: Bot, chat_id: int, section: str) -> bool:
     """Sends a section as candidates see it (link buttons under the last message). False when empty."""
     row = await db.get_company_section(section)
@@ -181,14 +208,17 @@ async def send_section(bot: Bot, chat_id: int, section: str) -> bool:
     markup = links_markup(links)
     if photo and text:
         try:
-            await bot.send_photo(chat_id, photo=photo, caption=text, parse_mode="HTML", reply_markup=markup)
-            return True
+            if await _send_photo(bot, chat_id, section, photo, caption=text, parse_mode="HTML", reply_markup=markup):
+                return True
+            photo = None  # the photo cannot be sent: the text alone
         except TelegramBadRequest as error:
             if "caption" not in str(error).lower():
                 raise
             # caption longer than 1024 characters: the photo and the text go apart
     if photo:
-        await bot.send_photo(chat_id, photo=photo, reply_markup=None if text else markup)
+        sent = await _send_photo(bot, chat_id, section, photo, reply_markup=None if text else markup)
+        if not sent and not text:
+            return False
     if text:
         await bot.send_message(chat_id, text, parse_mode="HTML", link_preview_options=NO_PREVIEW,
                                reply_markup=markup)

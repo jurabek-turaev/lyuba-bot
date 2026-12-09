@@ -70,3 +70,48 @@ class CompanyDatabaseTests(FlowTestCase):
         await db.set_company_field(company.HR, "text", "Maftuna +998901234567")  # never a candidate button
         menu = await company.candidate_menu()
         self.assertEqual([b.text for b in menu.keyboard[0]], list(company.CANDIDATE_SECTIONS.values()))
+
+
+class ForeignPhotoTests(FlowTestCase):
+    """A photo file_id of another bot (the old bot, or a database copied from another bot)."""
+
+    CANDIDATE = 9301
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await db.set_company_field(company.ABOUT, "text", "Biz <b>Lyuba</b>")
+        await db.set_company_field(company.ABOUT, "photo_file_id", "foreign-photo")
+
+    async def test_uploaded_again_when_it_can_be_downloaded(self):
+        from unittest import mock
+
+        from services import bot_switch
+
+        with mock.patch.object(bot_switch, "download", mock.AsyncMock(return_value=b"jpeg")):
+            sent = await self.send(self.CANDIDATE, text=company.SECTIONS[company.ABOUT])
+        photos = self.sent_to(sent, self.CANDIDATE, "photo")
+        self.assertEqual(len(photos), 1)
+        self.assertTrue(photos[0]["uploaded"])
+        self.assertEqual(photos[0]["caption"], "Biz <b>Lyuba</b>")
+        # the new file_id is saved: next time no download
+        self.assertEqual((await db.get_company_section(company.ABOUT))[1], "uploaded-photo.jpg")
+
+    async def test_the_text_alone_when_the_photo_is_lost(self):
+        from unittest import mock
+
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import GetFile
+
+        from services import bot_switch
+
+        lost = TelegramBadRequest(method=GetFile(file_id="x"), message="Bad Request: wrong file identifier")
+        with mock.patch.object(bot_switch, "download", mock.AsyncMock(side_effect=lost)):
+            sent = await self.send(self.CANDIDATE, text=company.SECTIONS[company.ABOUT])
+        self.assertEqual(self.sent_to(sent, self.CANDIDATE, "photo"), [])
+        self.assertSent(self.sent_to(sent, self.CANDIDATE), "Biz <b>Lyuba</b>")
+
+        # a section with only a photo that is lost: "empty" and the keyboard is refreshed
+        await db.set_company_field(company.ABOUT, "text", None)
+        with mock.patch.object(bot_switch, "download", mock.AsyncMock(side_effect=lost)):
+            sent = await self.send(self.CANDIDATE, text=company.SECTIONS[company.ABOUT])
+        self.assertSent(sent, "hozircha bo'sh")

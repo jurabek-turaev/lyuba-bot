@@ -66,7 +66,7 @@ def _not_started(error: TelegramAPIError) -> bool:
     return isinstance(error, TelegramBadRequest) and "chat not found" in str(error).lower()
 
 
-def _foreign_file(error: TelegramAPIError) -> bool:
+def foreign_file(error: TelegramAPIError) -> bool:
     """A file_id that belongs to another bot (a file uploaded to the old bot)."""
     text = str(error).lower()
     return isinstance(error, TelegramBadRequest) and ("file identifier" in text or "file_id" in text)
@@ -108,7 +108,7 @@ async def download(bot: Bot, file_id: str) -> bytes:
     try:
         buffer = await bot.download(file_id)
     except TelegramAPIError as error:
-        if old_bot is None or not _foreign_file(error):
+        if old_bot is None or not foreign_file(error):
             raise
         logger.info("[bot_switch] file from the old bot, downloading it there (%s)", error)
         buffer = await old_bot.download(file_id)

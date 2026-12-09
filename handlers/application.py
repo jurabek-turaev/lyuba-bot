@@ -212,7 +212,7 @@ async def send_application_card(bot: Bot, app_id: int) -> None:
         try:
             message = await _send_resume(bot, app, app["resume_file_id"], text, markup)
         except TelegramAPIError as error:
-            if bot_switch.old_bot is not None and bot_switch._foreign_file(error):
+            if bot_switch.old_bot is not None and bot_switch.foreign_file(error):
                 message = await _resend_old_bot_resume(bot, app, text, markup)
             else:
                 logger.exception("Could not send the resume file of application #%s", app_id)
