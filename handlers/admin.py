@@ -41,10 +41,11 @@ async def send_help_message(message: types.Message):
 
         "📝 <b>/arizalar</b>\n"
         "└ Ishga arizalar bo'limlar bo'yicha: ⏳ yangi, 📅 suhbat kutilmoqda, 📋 bugungi suhbatlar. "
-        "Bo'lim tugmasi o'sha arizalarning kartalarini (rezyume fayli bilan) yuboradi.\n"
+        "Bo'lim tugmasi kadrlar ro'yxatini chiqaradi (10 tadan, «Keyingi» tugmasi bilan); "
+        "kadrni bossangiz, uning kartasi (rezyume fayli bilan) keladi.\n"
         "└ Yangi ariza: suhbatga taklif qilish (kun, vaqt, joy, izoh), rad etish yoki bloklash.\n"
         "└ Suhbatga taklif qilingan: ishga qabul qilish, rad etish, vaqtini ko'chirish, «kelmadi».\n"
-        "└ Rad javobi kadrga xushmuomala xat bilan boradi; tanlangan sabab faqat sizga ko'rinadi.\n"
+        "└ «Rad etish» bir bosishda bajariladi: kadrga xushmuomala xat boradi, kartada «Rad etildi» chiqadi.\n"
         "└ Kadrga suhbatdan bir kun oldin 18:00 da eslatma boradi; suhbatdan 1 soat keyin bot "
         "sizdan natijani so'raydi.\n"
         "└ <code>/blokdan_chiqar 123456789</code> — bloklangan foydalanuvchini blokdan chiqaradi.\n\n"

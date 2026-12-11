@@ -7,9 +7,11 @@ handlers/resume.py. Here:
       and the current status); its buttons follow the status:
         pending: invite to an interview / reject / block
         invited: hire / reject / move the interview / did not come / block
-      hire, no-show and block ask for a confirmation; reject: reason -> the letter,
+      hire, no-show and block ask for a confirmation; reject is done at once (the
+      candidate gets the polite letter, the card shows "Rad etildi"),
     - "📝 Arizalar" / /arizalar: how many wait in each section (new, waiting for the
-      interview, today's interviews); a section button sends its cards,
+      interview, today's interviews). A section button turns the same message into a
+      list of the candidates (10 per page); a candidate's button sends their card,
     - /blokdan_chiqar <user_id> lifts a block,
     - the catch-all handlers for users who are not approved (must stay LAST).
 
@@ -38,7 +40,7 @@ router = Router()
 router.message.filter(F.chat.type == "private")
 
 REAPPLY_COOLDOWN = timedelta(days=7)  # a rejected applicant may apply again after this (no-show: at once)
-MAX_PENDING_SHOWN = 10
+PAGE_SIZE = 10
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 PENDING_TEXT = "⏳ Arizangiz ko'rib chiqilmoqda. Admin qaror qilgach, javob shu yerga keladi."
@@ -71,8 +73,6 @@ def format_duration(delta: timedelta) -> str:
 # ===========================
 # The admin's card
 # ===========================
-REJECT_REASONS = ["Tajriba yetarli emas", "Maosh kutilmasi yuqori", "Lavozim band",
-                  "Suhbatdan o'tmadi", "Boshqa sabab"]
 
 
 def _btn(text: str, data: str) -> InlineKeyboardButton:
@@ -322,7 +322,7 @@ async def card_button(callback: types.CallbackQuery, bot: Bot):
         await _close(callback, bot, app, await db.decide_application(app["id"], db.STATUS_BLOCKED),
                      "🚫 Bloklandi", None)  # a blocked user is not told anything
     elif action == "no":
-        await _ask_reject_reason(callback, app)
+        await _reject(callback, bot, app)
     else:
         await callback.answer()
 
@@ -355,64 +355,16 @@ async def _hire(callback, bot, app):
     )
 
 
-async def _ask_reject_reason(callback, app, edit: bool = False):
-    rows = [[_btn(reason, f"rj:{app['id']}:{i}")] for i, reason in enumerate(REJECT_REASONS)]
-    rows.append([_btn("⏭ Sababsiz", f"rj:{app['id']}:x"), _btn("❌ Bekor qilish", f"rj:{app['id']}:c")])
-    text = (f"❌ <b>Rad etish:</b> {escape(app['full_name'])} (#{app['id']})\n\n"
-            "Sababini tanlang. Sabab kadrga aytilmaydi — faqat ichki statistika uchun saqlanadi.")
-    markup = InlineKeyboardMarkup(inline_keyboard=rows)
-    if edit:
-        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-    else:
-        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
-    await callback.answer()
+async def _reject(callback, bot, app):
+    """One press: the candidate gets the polite letter, the card shows "Rad etildi"."""
+    await _close(callback, bot, app, await db.reject_application(app["id"]), "❌ Rad etildi",
+                 hr_messages.rejection(app["full_name"], app["position"]))
 
 
 @router.callback_query(F.data.startswith("rj:"), F.from_user.id == OWNER_ID)
-async def reject_step(callback: types.CallbackQuery, bot: Bot):
-    parts = callback.data.split(":")
-    app = await db.get_application_details(int(parts[1]))
-    reason_code = parts[2]
-    if app is None or app["status"] not in db.ACTIVE_STATUSES:
-        await callback.message.edit_text("Bu ariza allaqachon ko'rib chiqilgan.")
-        await callback.answer()
-        return
-    if reason_code == "c":
-        await callback.message.edit_text("Rad etish bekor qilindi.")
-        await callback.answer()
-        return
-    if reason_code == "r":
-        await _ask_reject_reason(callback, app, edit=True)
-        return
-    reason = None if reason_code == "x" else REJECT_REASONS[int(reason_code)]
-    letter = hr_messages.rejection(app["full_name"], app["position"])
-
-    if len(parts) == 3:  # reason chosen: show the letter
-        await callback.message.edit_text(
-            f"❌ <b>Rad etish:</b> {escape(app['full_name'])} (#{app['id']})\n"
-            f"Sabab: {escape(reason or 'koʻrsatilmagan')}\n\n"
-            f"Kadrga quyidagi xabar boradi:\n\n{letter}",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [_btn("✅ Yuborish", f"rj:{app['id']}:{reason_code}:go")],
-                [_btn("⬅️ Sababni o'zgartirish", f"rj:{app['id']}:r"), _btn("❌ Bekor qilish", f"rj:{app['id']}:c")],
-            ]),
-            parse_mode="HTML",
-        )
-        await callback.answer()
-        return
-
-    if not await db.reject_application(app["id"], reason):
-        await callback.message.edit_text("Bu ariza allaqachon ko'rib chiqilgan.")
-        await callback.answer()
-        return
-    delivered = await send_to_candidate(bot, app["user_id"], letter)
-    await callback.message.edit_text(
-        f"❌ <b>{escape(app['full_name'])}</b> (#{app['id']}) rad etildi, xat yuborildi."
-        + ("" if delivered else "\n" + UNDELIVERED),
-        parse_mode="HTML",
-    )
-    await callback.answer("Rad etildi")
-    await refresh_card(bot, app["id"])
+async def old_reject_button(callback: types.CallbackQuery):
+    """The reason screen of the earlier version: it is gone, its buttons are stale."""
+    await callback.answer("Bu tugma eskirgan. Kartadagi «❌ Rad etish» ni bosing.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("review:"), F.from_user.id == OWNER_ID)
@@ -425,7 +377,7 @@ async def old_card_button(callback: types.CallbackQuery, bot: Bot):
         await callback.answer("Ariza topilmadi.", show_alert=True)
         return
     if callback_data == "no":
-        await _ask_reject_reason(callback, app)
+        await _reject(callback, bot, app)
     elif app["status"] not in db.ACTIVE_STATUSES:
         await callback.answer("Bu ariza allaqachon ko'rib chiqilgan.", show_alert=True)
     else:
@@ -457,9 +409,8 @@ async def _section(name: str) -> list:
                                            f"{today + timedelta(days=1):%Y-%m-%d} 00:00")
 
 
-@router.message(Command("arizalar"), F.from_user.id == OWNER_ID)
-async def list_pending_applications(message: types.Message, bot: Bot):
-    """The overview: how many applications wait in each section, a button opens one."""
+async def overview_screen() -> tuple[str, InlineKeyboardMarkup]:
+    """How many applications wait in each section; a button opens one."""
     counts = {name: len(await _section(name)) for name in SECTIONS}
     lines = ["📝 <b>Arizalar</b>", ""]
     lines += [f"{label}: <b>{counts[name]}</b>" for name, label in SECTIONS.items()]
@@ -474,25 +425,84 @@ async def list_pending_applications(message: types.Message, bot: Bot):
         lines += ["", "Hozircha javob kutayotgan ariza yo'q."]
 
     buttons = [[_btn(f"{label} ({counts[name]})", f"al:{name}")] for name, label in SECTIONS.items()]
-    await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-                         parse_mode="HTML")
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def _list_label(name: str, app: dict) -> str:
+    label = f"{app['full_name']} — {app['position'] or 'lavozimsiz'}"
+    if name == "invited" and app["interview_at"]:
+        label = f"{app['interview_at'][8:10]}.{app['interview_at'][5:7]} {app['interview_at'][11:]} · {label}"
+    elif name == "today" and app["interview_at"]:
+        label = f"{app['interview_at'][11:]} · {label}"
+    return label
+
+
+async def section_screen(name: str, page: int) -> tuple[str, InlineKeyboardMarkup] | None:
+    """The candidates of a section, PAGE_SIZE per page; None when the section is empty."""
+    apps = await _section(name)
+    if not apps:
+        return None
+    pages = (len(apps) + PAGE_SIZE - 1) // PAGE_SIZE
+    page = min(max(page, 0), pages - 1)
+    shown = apps[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+
+    rows = [[_btn(_list_label(name, app), f"al:o:{app['id']}")] for app in shown]
+    nav = []
+    if page > 0:
+        nav.append(_btn(f"◀️ Oldingi {PAGE_SIZE} ta", f"al:{name}:{page - 1}"))
+    if page < pages - 1:
+        rest = min(PAGE_SIZE, len(apps) - (page + 1) * PAGE_SIZE)
+        nav.append(_btn(f"Keyingi {rest} ta ▶️", f"al:{name}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([_btn("◀️ Arizalar", "al:home")])
+
+    text = f"{SECTIONS[name]} — <b>{len(apps)}</b> ta"
+    if pages > 1:
+        text += f" (sahifa {page + 1}/{pages})"
+    text += "\n\nRezyumesini ko'rish uchun kadrni tanlang:"
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(Command("arizalar"), F.from_user.id == OWNER_ID)
+async def list_pending_applications(message: types.Message, bot: Bot):
+    text, markup = await overview_screen()
+    await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+
+async def _edit_list(callback: types.CallbackQuery, text: str, markup: InlineKeyboardMarkup):
+    try:
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    except TelegramBadRequest:
+        pass  # "message is not modified"
 
 
 @router.callback_query(F.data.startswith("al:"), F.from_user.id == OWNER_ID)
 async def open_section(callback: types.CallbackQuery, bot: Bot):
-    name = callback.data.split(":")[1]
-    apps = await _section(name) if name in SECTIONS else []
-    if not apps:
-        await callback.answer("Bu bo'limda ariza yo'q.", show_alert=True)
+    """al:home = the overview, al:<section>[:page] = the list, al:o:<id> = a candidate's card."""
+    parts = callback.data.split(":")
+    if parts[1] == "home":
+        await _edit_list(callback, *await overview_screen())
+        await callback.answer()
         return
-    await callback.answer()
-    for app in apps[:MAX_PENDING_SHOWN]:
+    if parts[1] == "o":
+        app = await db.get_application_details(int(parts[2])) if len(parts) == 3 and parts[2].isdigit() else None
+        if app is None:
+            await callback.answer("Ariza topilmadi.", show_alert=True)
+            return
+        await callback.answer()
         await send_application_card(bot, app["id"])
-    if len(apps) > MAX_PENDING_SHOWN:
-        await callback.message.answer(
-            f"Yana {len(apps) - MAX_PENDING_SHOWN} ta ariza bor. "
-            "Avvalgilarini ko'rib chiqqach, bo'limni qayta oching."
-        )
+        return
+
+    name = parts[1]
+    page = int(parts[2]) if len(parts) == 3 and parts[2].isdigit() else 0
+    screen = await section_screen(name, page) if name in SECTIONS else None
+    if screen is None:
+        await callback.answer("Bu bo'limda ariza yo'q.", show_alert=True)
+        await _edit_list(callback, *await overview_screen())  # the counts on the message are refreshed
+        return
+    await _edit_list(callback, *screen)
+    await callback.answer()
 
 
 @router.message(Command("blokdan_chiqar"), F.from_user.id == OWNER_ID)
