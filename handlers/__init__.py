@@ -6,6 +6,7 @@ from .attendance import router as attendance_router
 from .catalog import router as catalog_router
 from .groups import router as groups_router
 from .interview import router as interview_router
+from .invites import router as invites_router
 from .location import router as location_router
 from .menu import router as menu_router
 from .middlewares import AccessMiddleware
@@ -31,6 +32,9 @@ router.include_router(menu_router)
 router.include_router(company_router)
 # Admin vacancy screens: the typed description must not reach other text handlers
 router.include_router(vacancies_router)
+# Invite links of employees hired without the bot: "/start j<token>" must come before
+# the candidate's and the employee's /start; the typed name before other text handlers
+router.include_router(invites_router)
 router.include_router(switch_router)
 router.include_router(tabel_router)
 # shift_router goes next: while the admin types a salary, no catch-all text

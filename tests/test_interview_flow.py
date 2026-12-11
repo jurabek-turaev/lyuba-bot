@@ -148,20 +148,25 @@ class InterviewFlowTests(HiringTestCase):
         app = await db.get_application_details(a)
         self.assertEqual((app["reschedule_request"], app["interview_place"]), (None, "Zavod"))
 
-    async def test_reject_with_a_reason(self):
+    async def test_reject_after_confirmation(self):
         a = self.app_id
-        self.assertSent(await self.press(OWNER, f"hr:no:{a}"), "Sababini tanlang", f"rj:{a}:x")
-        sent = await self.press(OWNER, f"rj:{a}:0")
-        self.assertSent(sent, "Tajriba yetarli emas", "Kadrga quyidagi xabar boradi", f"rj:{a}:0:go")
-        await self.press(OWNER, f"rj:{a}:r")  # change the reason
-        await self.press(OWNER, f"rj:{a}:2")
-        sent = await self.press(OWNER, f"rj:{a}:2:go")
+        sent = await self.press(OWNER, f"hr:no:{a}")
+        self.assertSent(sent, f"hr:no_ok:{a}", f"hr:back:{a}")
+        self.assertEqual(self.sent_to(sent, USER), [], "nothing happens before the confirmation")
+        self.assertEqual((await db.get_application_details(a))["status"], "pending")
+        self.assertSent(await self.press(OWNER, f"hr:back:{a}"), f"hr:no:{a}")  # changed my mind
+        await self.press(OWNER, f"hr:no:{a}")
+        sent = await self.press(OWNER, f"hr:no_ok:{a}")
         letter = self.sent_to(sent, USER)
-        self.assertEqual(letter[0]["text"], LETTER)
-        self.assertSent(sent, "Rad etildi", "sabab: Lavozim band")
+        self.assertEqual([e["text"] for e in letter], [LETTER])
+        self.assertEqual(self.sent_to(sent, OWNER), [], "no extra message to the admin")
+        self.assertSent(sent, "Rad etildi")  # the alert and the card
+        self.assertNotSent(sent, "Sababini tanlang", "Kadrga quyidagi xabar boradi", "sabab:")
         app = await db.get_application_details(a)
-        self.assertEqual((app["status"], app["reject_reason"]), ("rejected", "Lavozim band"))
-        self.assertSent(await self.press(OWNER, f"rj:{a}:2:go"), "allaqachon")
+        self.assertEqual((app["status"], app["reject_reason"]), ("rejected", None))
+        self.assertSent(await self.press(OWNER, f"hr:no:{a}"), "allaqachon")
+        self.assertSent(await self.press(OWNER, f"hr:no_ok:{a}"), "allaqachon")
+        self.assertSent(await self.press(OWNER, f"rj:{a}:2:go"), "eskirgan")  # the old reason screen
         self.assertSent(await self.send(USER, text="/start"), "7 kun")
 
     async def test_no_show_only_after_the_interview(self):
@@ -264,21 +269,54 @@ class ApplicationsMenuTests(HiringTestCase):
         self.assertSent(sent, "⏳ Yangi: <b>1</b>", "📅 Suhbat kutilmoqda: <b>2</b>",
                         "📋 Bugungi suhbatlar: <b>1</b>", "Karimov Bek · Haydovchi · Zavod", "al:today")
 
-        new = self.sent_to(await self.press(OWNER, "al:new"), OWNER, "doc")
-        self.assertEqual(len(new), 1)
-        self.assertSent(new, "Valiyev Ali", f"hr:inv:{self.app_id}")
+        # a section turns the same message into a list: no cards yet
+        new = await self.press(OWNER, "al:new")
+        self.assertEqual([e["type"] for e in new], ["edit"])
+        self.assertSent(new, "⏳ Yangi — <b>1</b> ta", "Valiyev Ali — Savdo", f"al:o:{self.app_id}", "al:home")
+        self.assertNotSent(new, "Keyingi")
 
         invited = await self.press(OWNER, "al:invited")
-        cards = [e for e in invited if e["type"] in ("doc", "photo")]
-        self.assertEqual([c["caption"].split("\n")[0] for c in cards],
-                         [f"📝 <b>Ariza #{second}</b> · Haydovchi", f"📝 <b>Ariza #{third}</b> · Savdo"])
-        self.assertSent(cards, f"hr:hire:{second}", "Suhbat:")
+        labels = [text for text, data in invited[0]["buttons"] if data.startswith("al:o:")]
+        self.assertEqual(len(labels), 2)
+        self.assertIn("Karimov Bek — Haydovchi", labels[0])  # sorted by the interview time
+        self.assertIn(f"{later_today:%d.%m %H:%M}", labels[0])
 
         today = await self.press(OWNER, "al:today")
-        self.assertEqual(len([e for e in today if e["type"] == "photo"]), 1)
+        self.assertSent(today, f"{later_today:%H:%M} · Karimov Bek — Haydovchi", f"al:o:{second}")
+
+        # a candidate's button sends the card
+        card = await self.press(OWNER, f"al:o:{second}")
+        photos = [e for e in card if e["type"] == "photo"]
+        self.assertEqual(len(photos), 1)
+        self.assertSent(photos, f"📝 <b>Ariza #{second}</b> · Haydovchi", f"hr:hire:{second}", "Suhbat:")
+
+        self.assertSent(await self.press(OWNER, "al:home"), "📝 <b>Arizalar</b>", "al:new")
 
         await db.reject_application(self.app_id)
-        self.assertSent(await self.press(OWNER, "al:new"), "ariza yo'q")
+        sent = await self.press(OWNER, "al:new")
+        self.assertSent(sent, "ariza yo'q", "⏳ Yangi: <b>0</b>")  # the overview is refreshed
+
+    async def test_pages_of_ten(self):
+        for i in range(1, 23):  # 23 new applications with the one of setUp
+            await db.submit_application(
+                USER + i, None, kind=db.KIND_UPLOAD, full_name=f"Kadr {i:02d}", phone="+998900000000",
+                department_id=await self.department_id("Savdo"), expected_salary=3_000_000,
+                resume_file_id=f"f{i}", resume_file_type="photo")
+
+        first = await self.press(OWNER, "al:new")
+        ids = [data for _, data in first[0]["buttons"] if data.startswith("al:o:")]
+        self.assertEqual(len(ids), 10)
+        self.assertSent(first, "<b>23</b> ta (sahifa 1/3)", "Keyingi 10 ta ▶️", "al:new:1")
+        self.assertNotSent(first, "Oldingi")
+
+        last = await self.press(OWNER, "al:new:2")
+        ids_last = [data for _, data in last[0]["buttons"] if data.startswith("al:o:")]
+        self.assertEqual(len(ids_last), 3)
+        self.assertSent(last, "sahifa 3/3", "◀️ Oldingi 10 ta", "al:new:1")
+        self.assertNotSent(last, "Keyingi")
+        self.assertSent(await self.press(OWNER, "al:new:1"), "Keyingi 3 ta ▶️")
+        self.assertSent(await self.press(OWNER, "al:new:9"), "sahifa 3/3")  # out of range: the last page
+        self.assertEqual([e for e in self.log if e["type"] in ("doc", "photo")], [], "no cards until chosen")
 
     async def test_empty_overview(self):
         await db.reject_application(self.app_id)

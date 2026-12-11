@@ -5,6 +5,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import database as db
 from config import OWNER_ID
 
+from . import invites
+
 router = Router()
 router.message.filter(F.chat.type == "private")
 
@@ -37,14 +39,18 @@ async def send_help_message(message: types.Message):
         
         "👥 <b>/hodimlar</b>\n"
         "└ Hozirda faol bo'lgan barcha xodimlar ro'yxatini va ularning bo'limlarini chiqaradi.\n"
-        "└ Xodimni ro'yxatdan tanlab, uni botdan bloklash (ishdan chiqarish) imkonini beradi.\n\n"
+        "└ Xodimni ro'yxatdan tanlab, uni botdan bloklash (ishdan chiqarish) imkonini beradi.\n"
+        "└ «➕ Yangi xodim qo'shish» — botdan ariza topshirmay ishga olingan odam uchun: ism-familiyani "
+        "yozasiz, bo'lim, lavozim va filialni tanlaysiz, bir martalik havola olasiz (3 kun amal qiladi). "
+        "Odam havolani bosib Start bossa, xodim bo'ladi va darhol video yuborib ishni boshlaydi.\n\n"
 
         "📝 <b>/arizalar</b>\n"
         "└ Ishga arizalar bo'limlar bo'yicha: ⏳ yangi, 📅 suhbat kutilmoqda, 📋 bugungi suhbatlar. "
-        "Bo'lim tugmasi o'sha arizalarning kartalarini (rezyume fayli bilan) yuboradi.\n"
+        "Bo'lim tugmasi kadrlar ro'yxatini chiqaradi (10 tadan, «Keyingi» tugmasi bilan); "
+        "kadrni bossangiz, uning kartasi (rezyume fayli bilan) keladi.\n"
         "└ Yangi ariza: suhbatga taklif qilish (kun, vaqt, joy, izoh), rad etish yoki bloklash.\n"
         "└ Suhbatga taklif qilingan: ishga qabul qilish, rad etish, vaqtini ko'chirish, «kelmadi».\n"
-        "└ Rad javobi kadrga xushmuomala xat bilan boradi; tanlangan sabab faqat sizga ko'rinadi.\n"
+        "└ «Rad etish» tasdiqlangach bajariladi: kadrga xushmuomala xat boradi, kartada «Rad etildi» chiqadi.\n"
         "└ Kadrga suhbatdan bir kun oldin 18:00 da eslatma boradi; suhbatdan 1 soat keyin bot "
         "sizdan natijani so'raydi.\n"
         "└ <code>/blokdan_chiqar 123456789</code> — bloklangan foydalanuvchini blokdan chiqaradi.\n\n"
@@ -124,14 +130,15 @@ async def list_employees(message: types.Message):
     """
     if message.from_user.id != OWNER_ID:
         return
+    text, markup = await employees_screen()
+    await message.answer(text, reply_markup=markup)
 
+
+async def employees_screen() -> tuple[str, types.InlineKeyboardMarkup]:
+    """The active employees (a button = remove from work) and the invite links of new ones."""
     # The owner is not listed: removing yourself cannot be undone from the bot
     # (an owner's /start always opens the admin menu, never the application form)
     employees = [row for row in await db.get_active_employees() if row[0] != OWNER_ID]
-
-    if not employees:
-        await message.answer("Hozircha faol xodim yo'q.")
-        return
 
     builder = InlineKeyboardBuilder()
     for user_id, full_name, department in employees:
@@ -140,12 +147,26 @@ async def list_employees(message: types.Message):
             label = f"{label} — {department}"
         builder.add(types.InlineKeyboardButton(text=label, callback_data=f"emp_{user_id}"))
     builder.adjust(1)
+    for row in await invites.invite_rows():
+        builder.row(*row)
 
-    await message.answer(
-        f"👥 Faol xodimlar ({len(employees)} ta).\n"
-        "Ishdan chiqarish uchun xodimni tanlang:",
-        reply_markup=builder.as_markup(),
-    )
+    if not employees:
+        return "Hozircha faol xodim yo'q.", builder.as_markup()
+    return (f"👥 Faol xodimlar ({len(employees)} ta).\n"
+            "Ishdan chiqarish uchun xodimni tanlang:"), builder.as_markup()
+
+
+@router.callback_query(F.data == "emps:home")
+async def back_to_employees(callback_query: types.CallbackQuery):
+    if callback_query.from_user.id != OWNER_ID:
+        await callback_query.answer()
+        return
+    text, markup = await employees_screen()
+    try:
+        await callback_query.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass  # "message is not modified"
+    await callback_query.answer()
 
 
 @router.callback_query(F.data.startswith("emp_"))
