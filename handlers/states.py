@@ -55,3 +55,9 @@ class CompanyState(StatesGroup):
 class VacancyState(StatesGroup):
     """Admin: writing a vacancy's description (handlers/vacancies.py)."""
     entering_description = State()
+
+
+class InviteState(StatesGroup):
+    """Admin: an employee hired without the bot (handlers/invites.py): name, then where they work."""
+    entering_name = State()
+    choosing_place = State()

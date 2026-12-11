@@ -282,12 +282,13 @@ UNDELIVERED = "⚠️ Kadrga xabar yetmadi (u botni bloklagan bo'lishi mumkin)."
 
 
 # ===========================
-# Card buttons: hire, no-show, block (with a confirmation), reject (reason -> letter)
+# Card buttons: hire, no-show, block, reject; each asks "are you sure?" first
 # ===========================
 CONFIRM = {
     "hire": "✅ Ha, ishga qabul qilish",
     "noshow": "🚷 Ha, kelmadi",
     "ban": "🚫 Ha, bloklash",
+    "no": "❌ Ha, rad etish",
 }
 
 
@@ -302,6 +303,10 @@ async def card_button(callback: types.CallbackQuery, bot: Bot):
         raise SkipHandler()  # the interview wizard (handlers/interview.py)
 
     if action in CONFIRM:
+        if app["status"] not in db.ACTIVE_STATUSES:
+            await callback.answer("Bu ariza allaqachon ko'rib chiqilgan.", show_alert=True)
+            await refresh_card(bot, app["id"], callback.message)
+            return
         if action == "noshow" and app["interview_at"] and \
                 app["interview_at"] > datetime.now().strftime("%Y-%m-%d %H:%M"):
             await callback.answer("Suhbat vaqti hali kelmagan.", show_alert=True)
@@ -321,7 +326,7 @@ async def card_button(callback: types.CallbackQuery, bot: Bot):
     elif action == "ban_ok":
         await _close(callback, bot, app, await db.decide_application(app["id"], db.STATUS_BLOCKED),
                      "🚫 Bloklandi", None)  # a blocked user is not told anything
-    elif action == "no":
+    elif action == "no_ok":
         await _reject(callback, bot, app)
     else:
         await callback.answer()
@@ -356,7 +361,7 @@ async def _hire(callback, bot, app):
 
 
 async def _reject(callback, bot, app):
-    """One press: the candidate gets the polite letter, the card shows "Rad etildi"."""
+    """After the confirmation: the candidate gets the polite letter, the card shows "Rad etildi"."""
     await _close(callback, bot, app, await db.reject_application(app["id"]), "❌ Rad etildi",
                  hr_messages.rejection(app["full_name"], app["position"]))
 
@@ -376,9 +381,7 @@ async def old_card_button(callback: types.CallbackQuery, bot: Bot):
     if app is None:
         await callback.answer("Ariza topilmadi.", show_alert=True)
         return
-    if callback_data == "no":
-        await _reject(callback, bot, app)
-    elif app["status"] not in db.ACTIVE_STATUSES:
+    if app["status"] not in db.ACTIVE_STATUSES:
         await callback.answer("Bu ariza allaqachon ko'rib chiqilgan.", show_alert=True)
     else:
         await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=[[

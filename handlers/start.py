@@ -52,7 +52,7 @@ def _id_from(callback_data: str) -> int | None:
 DEPARTMENT_QUESTION = "Qaysi bo'limda ishlaysiz? (bu savol faqat birinchi marta beriladi)"
 
 
-async def _ask_department(message: types.Message):
+async def ask_department(message: types.Message):
     departments = await placement.list_departments()
     if not departments:
         await message.answer("⚠️ Hozircha bo'limlar sozlanmagan. Iltimos, admin bilan bog'laning.")
@@ -60,7 +60,7 @@ async def _ask_department(message: types.Message):
     await message.answer(DEPARTMENT_QUESTION, reply_markup=get_department_keyboard(departments))
 
 
-async def _offer_locations(message: types.Message, state: FSMContext, department, locations: list, prefix: str):
+async def offer_locations(message: types.Message, state: FSMContext, department, locations: list, prefix: str):
     """One location: it is chosen automatically. Several: the employee chooses."""
     if not locations:
         await message.answer(
@@ -86,10 +86,10 @@ async def cmd_start(message: types.Message, state: FSMContext):
     if department is None:
         # Yangi xodim (yoki bo'limi tozalangan / o'chirilgan) — bo'lim tanlanadi
         await message.answer("Assalomu alaykum! Lyuba korxonasi kadrlar tizimiga xush kelibsiz.")
-        await _ask_department(message)
+        await ask_department(message)
         return
 
-    await _offer_locations(message, state, department, locations, f"Assalomu alaykum! ({department.name})\n")
+    await offer_locations(message, state, department, locations, f"Assalomu alaykum! ({department.name})\n")
 
 
 @router.callback_query(F.data.startswith("dept:"))
@@ -122,7 +122,7 @@ async def department_chosen(callback_query: types.CallbackQuery, state: FSMConte
 
     await db.set_employee_job(user_id, department.id, None)
     locations = await placement.department_locations(department.id)
-    await _offer_locations(
+    await offer_locations(
         callback_query.message, state, department, locations, f"✅ Bo'lim saqlandi: {department.name}\n\n"
     )
     await callback_query.answer()
@@ -158,7 +158,7 @@ async def position_chosen(callback_query: types.CallbackQuery, state: FSMContext
     await db.set_employee_job(user_id, department.id, position.id)
     await _drop_keyboard(callback_query.message)
     locations = await placement.department_locations(department.id)
-    await _offer_locations(
+    await offer_locations(
         callback_query.message, state, department, locations,
         f"✅ Saqlandi: {department.name} · {position.name}\n\n",
     )
@@ -205,4 +205,4 @@ async def location_chosen(callback_query: types.CallbackQuery, state: FSMContext
 # Keyboards sent before the switch to ids carried names ("dept_Savdo", "branch_Eski bozor")
 @router.callback_query(F.data.startswith("dept_") | F.data.startswith("branch_"))
 async def stale_name_button(callback_query: types.CallbackQuery):
-    await callback_query.answer(STALE_BUTTON_TEXT, show_alert=True)
+    await callback_query.answer(STALE_BUTTON_TEXT, show_alert=True)

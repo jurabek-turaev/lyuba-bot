@@ -148,9 +148,15 @@ class InterviewFlowTests(HiringTestCase):
         app = await db.get_application_details(a)
         self.assertEqual((app["reschedule_request"], app["interview_place"]), (None, "Zavod"))
 
-    async def test_reject_with_one_press(self):
+    async def test_reject_after_confirmation(self):
         a = self.app_id
         sent = await self.press(OWNER, f"hr:no:{a}")
+        self.assertSent(sent, f"hr:no_ok:{a}", f"hr:back:{a}")
+        self.assertEqual(self.sent_to(sent, USER), [], "nothing happens before the confirmation")
+        self.assertEqual((await db.get_application_details(a))["status"], "pending")
+        self.assertSent(await self.press(OWNER, f"hr:back:{a}"), f"hr:no:{a}")  # changed my mind
+        await self.press(OWNER, f"hr:no:{a}")
+        sent = await self.press(OWNER, f"hr:no_ok:{a}")
         letter = self.sent_to(sent, USER)
         self.assertEqual([e["text"] for e in letter], [LETTER])
         self.assertEqual(self.sent_to(sent, OWNER), [], "no extra message to the admin")
@@ -159,6 +165,7 @@ class InterviewFlowTests(HiringTestCase):
         app = await db.get_application_details(a)
         self.assertEqual((app["status"], app["reject_reason"]), ("rejected", None))
         self.assertSent(await self.press(OWNER, f"hr:no:{a}"), "allaqachon")
+        self.assertSent(await self.press(OWNER, f"hr:no_ok:{a}"), "allaqachon")
         self.assertSent(await self.press(OWNER, f"rj:{a}:2:go"), "eskirgan")  # the old reason screen
         self.assertSent(await self.send(USER, text="/start"), "7 kun")
 

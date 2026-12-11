@@ -1,5 +1,6 @@
 import json
 import logging
+import secrets
 from datetime import date, datetime, timedelta
 
 import aiosqlite
@@ -127,6 +128,28 @@ async def init_db():
         # Link buttons under a section, JSON [[label, url], ...]
         if not await _column_exists(db, "company_info", "buttons"):
             await db.execute("ALTER TABLE company_info ADD COLUMN buttons TEXT")
+
+        # Invite links: a person hired without the bot (a walk-in, an acquaintance) opens
+        # t.me/<bot>?start=j<token> and becomes an employee at once (handlers/invites.py)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS employee_invites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_by INTEGER,
+                used_at TEXT,
+                cancelled_at TEXT,
+                department_id INTEGER,
+                position_id INTEGER,
+                location_id INTEGER
+            )
+        """)
+        # The admin chooses where the person works (added after the first version)
+        for column in ("department_id", "position_id", "location_id"):
+            if not await _column_exists(db, "employee_invites", column):
+                await db.execute(f"ALTER TABLE employee_invites ADD COLUMN {column} INTEGER")
 
         # Vacancies: a position wanted at one work place (handlers/vacancies.py).
         # A closed vacancy keeps its description, so it can be opened again later.
@@ -2035,3 +2058,126 @@ async def delete_vacancy(vacancy_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("DELETE FROM vacancies WHERE id = ?", (vacancy_id,))
         await db.commit()
+
+
+# ===========================
+# Invite links for employees hired without the bot
+# ===========================
+_INVITE_COLUMNS = ("id", "token", "full_name", "created_at", "expires_at", "used_by", "used_at", "cancelled_at",
+                   "department_id", "position_id", "location_id")
+
+
+def _invite_dict(row) -> dict | None:
+    return dict(zip(_INVITE_COLUMNS, row)) if row else None
+
+
+async def create_invite(full_name: str, valid_for: timedelta, department_id: int | None = None,
+                        position_id: int | None = None, location_id: int | None = None) -> dict:
+    """
+    A new one-time invite; the token goes into the link (letters, digits, - and _).
+    The department, position and work place chosen by the admin are given to the person.
+    """
+    now = datetime.now()
+    async with aiosqlite.connect(DB_PATH) as db:
+        while True:
+            token = secrets.token_urlsafe(6)
+            try:
+                cursor = await db.execute(
+                    """INSERT INTO employee_invites (token, full_name, created_at, expires_at,
+                                                     department_id, position_id, location_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (token, full_name, now.strftime("%Y-%m-%d %H:%M:%S"),
+                     (now + valid_for).strftime("%Y-%m-%d %H:%M:%S"), department_id, position_id, location_id),
+                )
+                break
+            except aiosqlite.IntegrityError:
+                continue  # the same token twice: practically never
+        await db.commit()
+        invite_id = cursor.lastrowid
+    return await get_invite(invite_id)
+
+
+async def get_invite(invite_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"SELECT {', '.join(_INVITE_COLUMNS)} FROM employee_invites WHERE id = ?", (invite_id,)
+        )
+        return _invite_dict(await cursor.fetchone())
+
+
+async def get_invite_by_token(token: str) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"SELECT {', '.join(_INVITE_COLUMNS)} FROM employee_invites WHERE token = ?", (token,)
+        )
+        return _invite_dict(await cursor.fetchone())
+
+
+async def list_open_invites() -> list[dict]:
+    """Invites that still work (not used, not cancelled, not expired), the newest first."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"""SELECT {', '.join(_INVITE_COLUMNS)} FROM employee_invites
+                WHERE used_at IS NULL AND cancelled_at IS NULL AND expires_at > ?
+                ORDER BY id DESC""",
+            (_now_str(),),
+        )
+        return [_invite_dict(row) for row in await cursor.fetchall()]
+
+
+async def cancel_invite(invite_id: int) -> bool:
+    """False when it was already used or cancelled."""
+    return await _update_application(
+        """UPDATE employee_invites SET cancelled_at = ?
+           WHERE id = ? AND used_at IS NULL AND cancelled_at IS NULL""",
+        (_now_str(), invite_id),
+    )
+
+
+async def join_by_invite(invite_id: int, user_id: int, username: str | None) -> list[int] | None:
+    """
+    The invited person becomes an active employee, in ONE transaction:
+      - the invite is used up (None when it no longer works: used, cancelled, expired),
+      - the employee row gets the admin's name, department, position and work place
+        (an invite without them clears them: the person chooses at /start),
+      - an application the person still has open counts as hired, an unfinished form goes.
+    Returns the ids of the applications marked hired.
+    """
+    now = _now_str()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """UPDATE employee_invites SET used_by = ?, used_at = ?
+               WHERE id = ? AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > ?""",
+            (user_id, now, invite_id, now),
+        )
+        if cursor.rowcount != 1:
+            return None
+        cursor = await db.execute(
+            "SELECT full_name, department_id, position_id, location_id FROM employee_invites WHERE id = ?",
+            (invite_id,),
+        )
+        full_name, department_id, position_id, location_id = await cursor.fetchone()
+        await db.execute(
+            """INSERT INTO employees (user_id, full_name, username, is_active,
+                                     department, department_id, position_id, location_id, last_branch)
+               VALUES (?, ?, ?, 1, (SELECT name FROM departments WHERE id = ?), ?, ?, ?,
+                       (SELECT name FROM locations WHERE id = ?))
+               ON CONFLICT(user_id) DO UPDATE SET
+                   full_name = excluded.full_name, username = excluded.username, is_active = 1,
+                   department = excluded.department, department_id = excluded.department_id,
+                   position_id = excluded.position_id, location_id = excluded.location_id,
+                   last_branch = COALESCE(excluded.last_branch, employees.last_branch)""",
+            (user_id, full_name, username, department_id, department_id, position_id, location_id, location_id),
+        )
+        cursor = await db.execute(
+            "SELECT id FROM applications WHERE user_id = ? AND status IN ('pending', 'invited')", (user_id,)
+        )
+        hired = [row[0] for row in await cursor.fetchall()]
+        await db.execute(
+            """UPDATE applications SET status = 'approved', decided_at = ?
+               WHERE user_id = ? AND status IN ('pending', 'invited')""",
+            (now, user_id),
+        )
+        await db.execute("DELETE FROM application_drafts WHERE user_id = ?", (user_id,))
+        await db.commit()
+    return hired
