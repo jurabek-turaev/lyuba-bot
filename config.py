@@ -47,7 +47,7 @@ OWNER_ID = _get_int("OWNER_ID")            # bot egasining Telegram ID'si
 DEVELOPER_ID = _get_int("DEVELOPER_ID")
 
 MAX_DISTANCE = _get_int("MAX_DISTANCE")    # ruxsat etilgan maksimal masofa (metr)
-MAX_SHIFT_HOURS = _get_int("MAX_SHIFT_HOURS")  # maksimal smena davomiyligi (soat)
+MAX_SHIFT_HOURS = _get_int("MAX_SHIFT_HOURS")  # endi ishlatilmaydi: smena tunda 01:00 da yopiladi (services/auto_close.py)
 
 # Bo'limlar, filiallar, ularning koordinatalari va guruhlari endi BAZADA saqlanadi
 # va admin tomonidan botda boshqariladi ("🗂 Bo'lim va filiallar" / /filiallar).

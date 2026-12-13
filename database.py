@@ -307,6 +307,18 @@ async def update_username(user_id: int, username: str):
 # ===========================
 # Davomat (attendance) funksiyalari
 # ===========================
+async def get_open_attendance(user_id: int):
+    """(id, check_in_time) of the employee's open record, or None."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """SELECT id, check_in_time FROM attendance
+               WHERE user_id = ? AND check_out_time IS NULL
+               ORDER BY id DESC LIMIT 1""",
+            (user_id,),
+        )
+        return await cursor.fetchone()
+
+
 async def get_open_attendance_id(user_id: int):
     """
     Foydalanuvchining hali 'Ketdim' bosilmagan so'nggi yozuvini topadi.
@@ -388,12 +400,13 @@ async def get_all_open_attendance():
     """
     Hali 'Ketdim' bosilmagan barcha yozuvlarni qaytaradi — auto-close tekshiruvi uchun.
     The last columns are the group of the record's location (None when it has no group),
-    the employee's department and position name (None when not set).
+    the employee's department and position name and planned shift end "HH:MM"
+    (None when not set).
     """
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """SELECT a.id, a.user_id, a.full_name, a.branch, a.work_date, a.check_in_time,
-                      a.checkout_requested_at, l.group_id, e.department, p.name
+                      a.checkout_requested_at, l.group_id, e.department, p.name, e.shift_end
                FROM attendance a
                LEFT JOIN locations l ON l.id = a.location_id
                LEFT JOIN employees e ON e.user_id = a.user_id
@@ -406,8 +419,8 @@ async def get_all_open_attendance():
 async def mark_checkout_requested(attendance_id: int):
     """
     Xodim allaqachon ochiq smenasi bo'la turib qayta video yuborganda chaqiriladi —
-    bu 'ketish niyati' bildirilgan vaqt sifatida belgilanadi. Auto-close shu
-    vaqtdan 15 daqiqa o'tsa, aynan shu vaqtni chiqish vaqti sifatida yozadi.
+    bu 'ketish niyati' bildirilgan vaqt sifatida belgilanadi (faqat ma'lumot uchun:
+    auto-close endi unga qaramaydi, smena faqat tunda 01:00 da yopiladi).
     """
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     async with aiosqlite.connect(DB_PATH) as db:
@@ -420,8 +433,8 @@ async def mark_checkout_requested(attendance_id: int):
 
 async def auto_close_attendance(attendance_id: int, check_out_time_str: str):
     """
-    Xodim 'Ketdim' bosmagan, lekin filial yopilish vaqtidan 15 daqiqa
-    o'tgan yozuvni tizim tomonidan yopish. check_out_distance qasddan
+    Xodim 'Ketdim' bosmagan yozuvni tunda tizim tomonidan yopish
+    (services/auto_close.py). check_out_distance qasddan
     NULL qoldiriladi — chunki lokatsiya haqiqatda tasdiqlanmagan.
     """
     async with aiosqlite.connect(DB_PATH) as db:

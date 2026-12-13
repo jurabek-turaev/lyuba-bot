@@ -1,17 +1,26 @@
+"""
+Shifts nobody finished: every night at CLOSE_AT (01:00) every record still open from
+before that moment is closed by the system. Nothing else closes a shift.
+
+The check-out time written is the employee's planned shift end (employees.shift_end;
+DEFAULT_SHIFT_END when no schedule is set), so the hours are what the schedule says.
+A shift end that falls after the night close (a night shift) is cut at CLOSE_AT.
+"""
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from aiogram import Bot
 
 import database as db
-from config import MAX_SHIFT_HOURS
 from services import bot_switch, telegram_group, worktime
 
 logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL_SECONDS = 60  # har daqiqada tekshiradi
-CHECKOUT_GRACE_MINUTES = 15  # video (ketish niyati) yuborilgandan keyin kutiladigan vaqt
+CLOSE_AT = time(1, 0)  # tunda soat 01:00
+DEFAULT_SHIFT_END = "18:00"  # ish grafigi kiritilmagan xodimlar uchun
+FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 async def auto_close_loop(bot: Bot):
@@ -27,36 +36,32 @@ async def auto_close_loop(bot: Bot):
         await asyncio.sleep(CHECK_INTERVAL_SECONDS)
 
 
-async def _check_and_close(bot: Bot):
-    open_records = await db.get_all_open_attendance()
-    if not open_records:
-        return
+def last_close(now: datetime) -> datetime:
+    """The latest night close that has already come: today 01:00, or yesterday's before it."""
+    today = datetime.combine(now.date(), CLOSE_AT)
+    return today if now >= today else today - timedelta(days=1)
 
-    now = datetime.now()
 
-    for record in open_records:
-        (attendance_id, user_id, full_name, branch, work_date,
-         check_in_time_str, checkout_requested_at_str, group_id, department, position) = record
+def planned_end(check_in: datetime, shift_end: str | None, close: datetime) -> datetime:
+    """The first planned shift end after the check-in, but not later than the night close."""
+    end_time = datetime.strptime(shift_end or DEFAULT_SHIFT_END, "%H:%M")
+    end = check_in.replace(hour=end_time.hour, minute=end_time.minute, second=0, microsecond=0)
+    if end <= check_in:
+        end += timedelta(days=1)
+    return min(end, close)
 
-        check_in_dt = datetime.strptime(check_in_time_str, "%Y-%m-%d %H:%M:%S")
 
-        if checkout_requested_at_str:
-            # Xodim allaqachon ketish niyatini bildirgan (video yubordi),
-            # lekin 'Ketdim'ni to'liq bosmagan — 15 daqiqa kutamiz.
-            requested_dt = datetime.strptime(checkout_requested_at_str, "%Y-%m-%d %H:%M:%S")
-            auto_close_at = requested_dt + timedelta(minutes=CHECKOUT_GRACE_MINUTES)
-            # Chiqish vaqti sifatida VIDEO yuborilgan payt yoziladi —
-            # shunda ortiqcha soat "yig'ilib" ketmaydi.
-            check_out_time_str = checkout_requested_at_str
-        else:
-            # Xodim umuman ketish urinishini boshlamagan (video ham yubormagan) —
-            # bu holat uchun umumiy xavfsizlik chegarasi ishlaydi.
-            auto_close_at = check_in_dt + timedelta(hours=MAX_SHIFT_HOURS)
-            check_out_time_str = auto_close_at.strftime("%Y-%m-%d %H:%M:%S")
+async def _check_and_close(bot: Bot, now: datetime | None = None):
+    close = last_close(now or datetime.now())
+    for record in await db.get_all_open_attendance():
+        (attendance_id, user_id, full_name, branch, _work_date,
+         check_in_time_str, _requested, group_id, department, position, shift_end) = record
 
-        if now < auto_close_at:
-            continue
+        check_in = datetime.strptime(check_in_time_str, FORMAT)
+        if check_in >= close:
+            continue  # checked in after the last night close: it waits for the next one
 
+        check_out_time_str = planned_end(check_in, shift_end, close).strftime(FORMAT)
         await db.auto_close_attendance(attendance_id, check_out_time_str)
 
         hours = worktime.calculate_hours(check_in_time_str, check_out_time_str)
@@ -75,8 +80,8 @@ async def _check_and_close(bot: Bot):
                 bot,
                 user_id,
                 text=(
-                    "⚠️ Siz 'Ketdim' tugmasini to'liq bosmagansiz.\n"
-                    f"Ish kuningiz avtomatik yakunlandi ({check_out_time_str})."
+                    "⚠️ Siz 'Ketdim' qilmagansiz.\n"
+                    f"Ish kuningiz grafik bo'yicha yakunlandi ({check_out_time_str})."
                 ),
             )
         except Exception as error:
