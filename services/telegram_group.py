@@ -84,8 +84,8 @@ async def send_auto_close(bot: Bot, group_id: int | None, name: str, branch: str
     text = (
         f"⚠️ Avtomatik yopildi\n"
         + _who(name, department, branch, position) +
-        f"📍 Holat: Ketdim bosilmadi — maksimal smena vaqti tugagani uchun tizim tomonidan yopildi\n"
-        f"🕒 Yopilgan vaqt: {time_str}\n"
+        f"📍 Holat: Ketdim bosilmadi — tunda tizim tomonidan ish grafigi bo'yicha yopildi\n"
+        f"🕒 Ketgan vaqt (grafik): {time_str}\n"
         f"⏱ Hisoblangan vaqt: {hours:g} soat"
     )
     await _send_text(bot, group_id, branch, text, "Guruhga 'Avtomatik yopildi'")

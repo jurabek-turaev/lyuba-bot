@@ -15,6 +15,7 @@ data/*.db
 data/tables/*.xlsx
 data/.last_monthly_report
 data/test*.*
+*.db
 
 # IDE / OS
 .vscode/

@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
@@ -138,6 +138,11 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         db.DB_PATH = os.path.join(self._tmp.name, "test.db")
         if self.seed_legacy:
             await db.init_db()
+
+        # Tests check in and out within seconds; the 3-hour guard has tests of its own
+        import handlers.location as location_handlers
+        self.addCleanup(setattr, location_handlers, "LEAVE_NOT_BEFORE", location_handlers.LEAVE_NOT_BEFORE)
+        location_handlers.LEAVE_NOT_BEFORE = timedelta(0)
 
         self.log = []
         self.group_titles = {SAVDO_GROUP: "Savdo guruhi", ZAVOD_GROUP: "Zavod guruhi"}

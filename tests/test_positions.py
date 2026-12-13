@@ -514,7 +514,7 @@ class GroupCardPositionTests(PositionTestCase):
         sent = await self.check_out(7301, ZAVOD_POINT)
         self.assertSent(self.sent_to(sent, ZAVOD_GROUP), "Lavozim: Menejer", "Ketdi")
 
-        await self.query("UPDATE attendance SET check_out_time = NULL, checkout_requested_at = '2026-01-01 10:00:00'")
+        await self.query("UPDATE attendance SET check_out_time = NULL, check_in_time = '2026-01-01 08:00:00'")
         start = len(self.log)
         await auto_close._check_and_close(self.bot)
         self.assertSent(self.sent_to(self.log[start:], ZAVOD_GROUP), "Avtomatik yopildi", "Lavozim: Menejer")

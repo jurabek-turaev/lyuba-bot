@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections import defaultdict
+from datetime import datetime, timedelta
 
 from aiogram import F, Router, types
 from aiogram.fsm.context import FSMContext
@@ -32,6 +33,8 @@ MAX_NAME_LEN = 100
 # parallel ishlanib, biri "Keldim", boshqasi "Ketdim" oqimiga tushib holatlarni
 # aralashtirib yuboradi (kelish/ketish bir kunda chalkashadi). Qulf har bir
 # xodim uchun oqimni ketma-ket (bittalab) bajarilishini kafolatlaydi.
+# A video this soon after "Keldim" is a late copy of the arrival video, not leaving
+LEAVE_NOT_BEFORE = timedelta(hours=3)
 _user_video_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
@@ -118,7 +121,19 @@ async def _process_video(message: types.Message, state: FSMContext):
 
     # An open shift is finished where it started (even if that location was
     # deactivated or unlinked since the check-in)
-    open_id = await db.get_open_attendance_id(message.from_user.id)
+    open_record = await db.get_open_attendance(message.from_user.id)
+    open_id = open_record[0] if open_record else None
+
+    if open_record is not None:
+        checked_in = datetime.strptime(open_record[1], "%Y-%m-%d %H:%M:%S")
+        if datetime.now() - checked_in < LEAVE_NOT_BEFORE:
+            # A late copy of the arrival video (slow internet: the employee sent it twice),
+            # not the intention to leave: nothing changes, the group gets no second video
+            await message.answer(
+                f"✅ Siz {checked_in:%H:%M} da kelganingiz qayd etilgan.\n"
+                "Ishdan ketayotganingizda video yuboring."
+            )
+            return
     location = await placement.open_shift_location(open_id) if open_id else None
 
     if location is None:

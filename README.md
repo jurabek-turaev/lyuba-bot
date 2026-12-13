@@ -17,7 +17,7 @@ video tasdig'i bilan qayd qiluvchi tizim. Oy oxirida `/tabel` orqali Excel hisob
   faqat jonli (live) lokatsiya qabul qilinadi — statik va forward qilingani rad etiladi
 - "Keldim" / "Ketdim" qayd qilish, ish soatini avtomatik hisoblash
 - Tungi smenani to'g'ri hisoblash (kun chegarasidan o'tsa ham)
-- "Ketdim" bosilmasa — smenani avtomatik yopish (auto-close)
+- "Ketdim" bosilmasa — har kuni tunda 01:00 da smena ish grafigidagi tugash vaqti bilan avtomatik yopiladi (auto-close)
 - Oylik Excel tabel (`/tabel` — faqat bot egasiga), ish grafigi, norma va maosh hisobi bilan
 - Xodimga doimiy ish vaqti va oylik maosh belgilash (soatlik stavka avtomatik hisoblanadi)
 - Xodimni ishdan chiqarish — `/hodimlar` (soft-delete: tarix saqlanadi, bot bloklaydi)
@@ -169,7 +169,7 @@ cp .env.example .env
 | `OWNER_ID` | Bot egasining Telegram ID'si (`/tabel` faqat shunga yuboriladi) |
 | `DEVELOPER_ID` | Dasturchining Telegram ID'si (test uchun masofa tekshiruvidan ozod) |
 | `MAX_DISTANCE` | Ruxsat etilgan masofa (metr), barcha filiallar uchun, masalan `200` |
-| `MAX_SHIFT_HOURS` | Maksimal smena (soat), masalan `12` |
+| `MAX_SHIFT_HOURS` | Endi ishlatilmaydi (eski .env bilan mos bo'lishi uchun qoldirilgan), masalan `12` |
 | `RESUME_RENDERER_PYTHON` | *Ixtiyoriy.* RenderCV o'rnatilgan python yo'li (rezyume PDF'i uchun). Docker'da kerak emas |
 | `GROUP_ID`, `PRODUCTION_LAT`, `PRODUCTION_LON`, `PRODUCTION_GROUP_ID` | *Ixtiyoriy.* Faqat eski bazani ko'chirish uchun (pastga qarang). Yangi o'rnatishda bo'sh qoldiring |
 

@@ -222,7 +222,7 @@ class AttendanceTests(FlowTestCase):
         sent = await self.check_out(3010, ZAVOD_POINT)
         self.assertSent(self.sent_to(sent, ZAVOD_GROUP), "Bo'lim: Haydovchi", "Filial: Zavod", "Ketdi")
 
-        await self.query("UPDATE attendance SET check_out_time = NULL, checkout_requested_at = '2026-01-01 10:00:00'")
+        await self.query("UPDATE attendance SET check_out_time = NULL, check_in_time = '2026-01-01 08:00:00'")
         start = len(self.log)
         await auto_close._check_and_close(self.bot)
         self.assertSent(self.sent_to(self.log[start:], ZAVOD_GROUP), "Avtomatik yopildi", "Bo'lim: Haydovchi")
@@ -242,30 +242,75 @@ class AttendanceTests(FlowTestCase):
         await self.check_out(3003, SHOP_POINTS["Koson Lyuba"])
         self.assertSent(await self.send(3003, **self.VIDEO), "allaqachon yakunlagansiz")
 
-    async def test_auto_close_after_checkout_request(self):
+    async def test_auto_close_only_at_night_by_the_schedule(self):
         await self.make_employee(3004, "Zavod Xodim", "Haydovchi")
+        await self.query("UPDATE employees SET shift_start = '08:30', shift_end = '18:00' WHERE user_id = 3004")
         await self.send(3004, text="/start")
         await self.check_in(3004, ZAVOD_POINT)
         await self.send(3004, **self.VIDEO)  # intention to leave, "Ketdim" never pressed
-        past = (datetime.now() - timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M:%S")
-        await self.query("UPDATE attendance SET checkout_requested_at = ?", past)
+        await self.query("UPDATE attendance SET check_in_time = '2026-12-11 08:42:12', "
+                         "checkout_requested_at = '2026-12-11 08:43:00'")
 
+        # the same day, even long after the video: nothing is closed
         start = len(self.log)
-        await auto_close._check_and_close(self.bot)
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 11, 23, 59))
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 12, 0, 59))
+        self.assertEqual(self.log[start:], [])
+        self.assertEqual(await self.query("SELECT auto_closed FROM attendance"), [(0,)])
+
+        # 01:00 at night: closed at the planned end of the shift
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 12, 1, 0))
         sent = self.log[start:]
-        self.assertSent(self.sent_to(sent, ZAVOD_GROUP), "Avtomatik yopildi", "Zavod")
-        self.assertSent(self.sent_to(sent, 3004), "avtomatik yakunlandi")
-        self.assertEqual(await self.query("SELECT auto_closed, check_out_time FROM attendance"), [(1, past)])
+        self.assertSent(self.sent_to(sent, ZAVOD_GROUP), "Avtomatik yopildi", "Zavod", "2026-12-11 18:00:00")
+        self.assertSent(self.sent_to(sent, 3004), "grafik bo'yicha yakunlandi", "2026-12-11 18:00:00")
+        self.assertEqual(await self.query("SELECT auto_closed, check_out_time, work_hours FROM attendance"),
+                         [(1, "2026-12-11 18:00:00", 9.30)])
+
+    async def test_auto_close_without_a_schedule_and_after_the_close(self):
+        await self.make_employee(3007, "Zavod Xodim", "Haydovchi")
+        await self.send(3007, text="/start")
+        await self.check_in(3007, ZAVOD_POINT)
+        # checked in after 01:00: it waits for the next night
+        await self.query("UPDATE attendance SET check_in_time = '2026-12-12 07:56:06'")
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 12, 1, 30))
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 12, 20, 0))
+        self.assertEqual(await self.query("SELECT check_out_time FROM attendance"), [(None,)])
+        await auto_close._check_and_close(self.bot, datetime(2026, 12, 13, 3, 0))  # a restart after 01:00
+        self.assertEqual(await self.query("SELECT check_out_time FROM attendance"), [("2026-12-12 18:00:00",)])
+
+    def test_planned_end(self):
+        close = datetime(2026, 12, 12, 1, 0)
+        self.assertEqual(auto_close.planned_end(datetime(2026, 12, 11, 22, 0), "06:00", close), close)
+        self.assertEqual(auto_close.planned_end(datetime(2026, 12, 11, 19, 0), None, close), close)
+        self.assertEqual(auto_close.planned_end(datetime(2026, 12, 11, 8, 0), "17:30", close),
+                         datetime(2026, 12, 11, 17, 30))
+
+    async def test_second_video_soon_after_check_in_is_not_leaving(self):
+        import handlers.location as location_handlers
+        location_handlers.LEAVE_NOT_BEFORE = timedelta(hours=3)
+        await self.make_employee(3008, "Zavod Xodim", "Haydovchi")
+        await self.send(3008, text="/start")
+        await self.check_in(3008, ZAVOD_POINT)
+        sent = await self.send(3008, **self.VIDEO)  # the late copy of the arrival video
+        self.assertSent(sent, "kelganingiz qayd etilgan")
+        self.assertNotSent(sent, "Ketdim")
+        self.assertEqual(self.sent_to(sent, ZAVOD_GROUP), [], "no second video in the group")
+        self.assertEqual(await self.query("SELECT checkout_requested_at, check_out_time FROM attendance"),
+                         [(None, None)])
+
+        # three hours later the video means leaving
+        await self.query("UPDATE attendance SET check_in_time = datetime(check_in_time, '-3 hours', '-1 minutes')")
+        self.assertSent(await self.send(3008, **self.VIDEO), "Ketdim")
 
     async def test_auto_close_group_failure_does_not_stop_the_rest(self):
         await self.make_employee(3005, "Zavod Xodim", "Haydovchi")
         await self.send(3005, text="/start")
         await self.check_in(3005, ZAVOD_POINT)
-        await self.query("UPDATE attendance SET checkout_requested_at = '2026-01-01 10:00:00'")
+        await self.query("UPDATE attendance SET check_in_time = '2026-01-01 08:00:00'")
         with mock.patch("services.telegram_group.send_auto_close", side_effect=RuntimeError("network")):
             start = len(self.log)
             await auto_close._check_and_close(self.bot)
-        self.assertSent(self.sent_to(self.log[start:], 3005), "avtomatik yakunlandi")
+        self.assertSent(self.sent_to(self.log[start:], 3005), "grafik bo'yicha yakunlandi")
 
     async def test_check_out_after_auto_close_does_not_overwrite_the_record(self):
         await self.make_employee(3006, "Zavod Xodim", "Haydovchi")
