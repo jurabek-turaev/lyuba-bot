@@ -9,7 +9,7 @@ from database import init_db
 from handlers import router as main_router
 from handlers.menu import setup_owner_menu
 from handlers.middlewares import OldBotMiddleware
-from services import bot_switch
+from services import announcements, bot_switch
 from services.auto_close import auto_close_loop
 from services.hr_tasks import hr_tasks_loop
 from services.monthly_report import monthly_report_loop
@@ -60,6 +60,7 @@ async def main():
         asyncio.create_task(auto_close_loop(bot)),
         asyncio.create_task(monthly_report_loop(bot)),
         asyncio.create_task(hr_tasks_loop(bot)),
+        asyncio.create_task(announcements.announce(bot)),  # once per update, see services/announcements.py
     ]
 
     for each in bots:

@@ -184,8 +184,8 @@ class EmployeeStartTests(PositionTestCase):
         await self.send(user, text="/start")
         await self.press(user, f"dept:{await self.department_id('Ishlab chiqarish')}")
         sent = await self.press(user, f"pos:{await self.position_id('Ishlab chiqarish', 'Pishiriqchi')}")
-        self.assertSent(sent, "Pishiriqchi", "dumaloq video")
-        sent = await self.send(user, **self.VIDEO)
+        self.assertSent(sent, "Pishiriqchi", "✅ Keldim |location")
+        sent = await self.check_in(user, ZAVOD_POINT)
         self.assertEqual(len(self.sent_to(sent, ZAVOD_GROUP, "video")), 1)
 
     async def test_employee_without_a_position_works_as_before(self):
@@ -193,7 +193,7 @@ class EmployeeStartTests(PositionTestCase):
         await self.add_positions("Ishlab chiqarish", "Pishiriqchi")
         sent = await self.send(7103, text="/start")
         self.assertNotSent(sent, "Lavozim", "Qaysi bo'limda")
-        self.assertSent(sent, "dumaloq video")
+        self.assertSent(sent, "✅ Keldim |location")
 
 
 # =====================================================================
@@ -383,7 +383,7 @@ class TransferTests(PositionTestCase):
 
         # the employee keeps working: Zavod is chosen automatically
         sent = await self.send(7201, text="/start")
-        self.assertSent(sent, "dumaloq video")
+        self.assertSent(sent, "✅ Keldim |location")
 
     async def test_move_to_savdo_asks_the_shop_and_department_without_positions_is_saved_at_once(self):
         await self.make_employee(7203, "Xodim", "Haydovchi")
@@ -439,8 +439,8 @@ class BaseWorkPlaceTests(PositionTestCase):
         self.assertNotSent(sent, "filialni tanlaydi")
         sent = await self.send(7301, text="/start")
         self.assertNotSent(sent, "filialingizni tanlang")
-        self.assertSent(sent, "dumaloq video")
-        sent = await self.send(7301, **self.VIDEO)
+        self.assertSent(sent, "✅ Keldim |location")
+        sent = await self.check_in(7301, ZAVOD_POINT)
         self.assertEqual(len(self.sent_to(sent, ZAVOD_GROUP, "video")), 1)
 
     async def test_department_with_only_deactivated_shops_does_not_move_to_zavod(self):
@@ -449,7 +449,7 @@ class BaseWorkPlaceTests(PositionTestCase):
             await db.set_location_active(location_id, False)
         sent = await self.send(7302, text="/start")
         self.assertSent(sent, "ish joyi biriktirilmagan")
-        self.assertNotSent(sent, "dumaloq video")
+        self.assertNotSent(sent, "✅ Keldim |location")
 
 
 class NewInstallBaseTests(PositionTestCase):
@@ -472,7 +472,7 @@ class NewInstallBaseTests(PositionTestCase):
         self.assertIsNotNone(await db.get_base_location())
         self.assertSent(await self.press(OWNER, "ct:newbase"), "allaqachon")
 
-        self.assertSent(await self.send(7401, text="/start"), "dumaloq video")
+        self.assertSent(await self.send(7401, text="/start"), "✅ Keldim |location")
 
 
 # =====================================================================

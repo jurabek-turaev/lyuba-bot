@@ -1,15 +1,17 @@
 import logging
 from datetime import datetime
+from html import escape
 
 from aiogram import F, Router, types
+from aiogram.enums import ButtonStyle
 from aiogram.fsm.context import FSMContext
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
 import database as db
 from services import telegram_group, worktime
 from services.placement import Location
 
-from .states import AttendanceState, reset_keep_branch
+from .states import reset_keep_branch
 
 logger = logging.getLogger(__name__)
 
@@ -17,80 +19,68 @@ router = Router()
 router.message.filter(F.chat.type == "private")
 
 
-def get_location_request_keyboard():
+# The phone sends its current location when the button is pressed: no map, no live location
+CHECKIN_TEXT = "✅ Keldim"
+CHECKOUT_TEXT = "🚪 Ketdim"
+# Text buttons of the version before 2026-12-16, still on some phones after the update
+OLD_CHECKIN_TEXT = "📍 Keldim"
+OLD_CHECKOUT_TEXT = "📍 Ketdim"
+
+
+def _location_keyboard(text: str, style: ButtonStyle) -> ReplyKeyboardMarkup:
+    # is_persistent: the button stays on the screen, the employee does not have to look for it
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="📍 Joylashuvni yuborish", request_location=True)]],
+        keyboard=[[KeyboardButton(text=text, request_location=True, style=style)]],
         resize_keyboard=True,
-        one_time_keyboard=True,
+        is_persistent=True,
     )
 
 
-# ===========================
-# Keldim — bosilgach, joylashuvni avtomatik so'raydi
-# ===========================
-@router.message(F.text == "📍 Keldim")
-async def ask_location_for_check_in(message: types.Message, state: FSMContext):
-    data = await state.get_data()
+def get_checkin_keyboard() -> ReplyKeyboardMarkup:
+    return _location_keyboard(CHECKIN_TEXT, ButtonStyle.SUCCESS)  # green
 
-    name = data.get("name")
-    location_id = data.get("location_id")
-    video_id = data.get("video_id")
 
-    if not (name and location_id and video_id):
+def get_checkout_keyboard() -> ReplyKeyboardMarkup:
+    return _location_keyboard(CHECKOUT_TEXT, ButtonStyle.DANGER)  # red
+
+
+CHECKIN_HINT = f"Ishga kelganingizda pastdagi yashil <b>«{CHECKIN_TEXT}»</b> tugmasini bosing."
+CHECKOUT_HINT = f"Ishdan ketayotganingizda pastdagi qizil <b>«{CHECKOUT_TEXT}»</b> tugmasini bosing."
+TOMORROW_HINT = f"Ertaga kelganingizda pastdagi yashil <b>«{CHECKIN_TEXT}»</b> tugmasini bosing."
+
+
+async def show_attendance_choice(message: types.Message, state: FSMContext, user_id: int, prefix: str = ""):
+    """
+    The one button of the moment: Ketdim during the shift, Keldim otherwise. After the
+    shift of today Keldim stays on the screen for tomorrow; pressed today it records nothing.
+    """
+    prefix = escape(prefix, quote=False)  # plain text (names of places), the hints are HTML
+    if await db.get_open_attendance_id(user_id):
+        await message.answer(prefix + CHECKOUT_HINT, reply_markup=get_checkout_keyboard(), parse_mode="HTML")
+        return
+
+    if await db.has_closed_attendance_today(user_id, db.today_str()):
         await message.answer(
-            "⚠️ Avval video yuborishingiz kerak.",
-            reply_markup=ReplyKeyboardRemove(),
+            prefix + "✅ Siz bugun ish faoliyatingizni allaqachon yakunlagansiz.\n\n" + TOMORROW_HINT,
+            reply_markup=get_checkin_keyboard(),
+            parse_mode="HTML",
         )
         await reset_keep_branch(state)
         return
 
-    if await db.get_open_attendance_id(message.from_user.id):
-        await message.answer("⚠️ Siz allaqachon 'Keldim' deb belgilagansiz.")
-        return
-
-    await state.update_data(pending_action="checkin")
-    await state.set_state(AttendanceState.waiting_for_location)
-    await message.answer(
-        "📍 <b>Jonli lokatsiya yuborish talab qilinadi!</b>\n\n"
-        "Iltimos, pastdagi skrepka (📎) belgisini bosing ➔ <b>Location</b> (Joylashuv) bo'limiga kiring ➔ "
-        "<b>'Share My Live Location' (Jonli lokatsiyani ulashish)</b> tugmasini bosib yuboring.\n\n"
-        "<i>⚠️ Statik (oddiy) yoki oldindan saqlangan lokatsiyalar qabul qilinmaydi!</i>",
-        reply_markup=ReplyKeyboardRemove(),
-        parse_mode="HTML"
-    )
+    await message.answer(prefix + CHECKIN_HINT, reply_markup=get_checkin_keyboard(), parse_mode="HTML")
 
 
 # ===========================
-# Ketdim — bosilgach, joylashuvni avtomatik so'raydi
+# Old text buttons: answered with the new location button
 # ===========================
-@router.message(F.text == "📍 Ketdim")
-async def ask_location_for_check_out(message: types.Message, state: FSMContext):
-    data = await state.get_data()
-    # After a restart the FSM is empty: the open shift is still in the database
-    open_id = data.get("open_attendance_id") or await db.get_open_attendance_id(message.from_user.id)
-
-    if not open_id:
-        await message.answer(
-            "⚠️ Sizda ochiq 'Keldim' yozuvi topilmadi.",
-            reply_markup=ReplyKeyboardRemove(),
-        )
-        await reset_keep_branch(state)
-        return
-
-    await state.update_data(pending_action="checkout", open_attendance_id=open_id)
-    await state.set_state(AttendanceState.waiting_for_location)
-    await message.answer(
-        "📍 <b>Jonli lokatsiya yuborish talab qilinadi!</b>\n\n"
-        "Iltimos, pastdagi skrepka (📎) belgisini bosing ➔ <b>Location</b> (Joylashuv) bo'limiga kiring ➔ "
-        "<b>'Share My Live Location' (Jonli lokatsiyani ulashish)</b> tugmasini bosib yuboring.\n\n"
-        "<i>⚠️ Statik (oddiy) yoki oldindan saqlangan lokatsiyalar qabul qilinmaydi!</i>",
-        reply_markup=ReplyKeyboardRemove(),
-        parse_mode="HTML"
-    )
+@router.message(F.text.in_({OLD_CHECKIN_TEXT, OLD_CHECKOUT_TEXT}))
+async def old_text_button(message: types.Message, state: FSMContext):
+    await show_attendance_choice(message, state, message.from_user.id)
 
 
 # ===========================
-# Yakunlash funksiyalari — handlers/location.py dagi handle_location chaqiradi
+# Yakunlash funksiyalari — handlers/location.py chaqiradi, video kelgach
 # (masofa allaqachon tekshirilgan va ruxsat etilgan chegarada)
 # ===========================
 async def _job_names(user_id: int) -> tuple[str | None, str | None]:
@@ -110,7 +100,7 @@ async def finalize_check_in(message: types.Message, state: FSMContext, distance:
     if await db.get_open_attendance_id(user_id):
         await message.answer(
             "⚠️ Siz allaqachon 'Keldim' deb belgilagansiz.",
-            reply_markup=ReplyKeyboardRemove(),
+            reply_markup=get_checkout_keyboard(),
         )
         await reset_keep_branch(state)
         return
@@ -126,14 +116,14 @@ async def finalize_check_in(message: types.Message, state: FSMContext, distance:
     try:
         department, position = await _job_names(user_id)
         await telegram_group.send_check_in(message.bot, location.group_id, name, branch, distance, time_str,
-                                           department, position)
-    except Exception:
-        logger.exception("Guruhga 'Keldi' xabarini yuborib bo'lmadi (branch=%s)", branch)
+                                           department, position, reply_to=data.get("group_video_id"))
+    except Exception as error:
+        telegram_group.log_send_error("Guruhga 'Keldi'", branch, error)
 
     await message.answer(
-        f"✅ {branch} hududida tasdiqlandi. Kelganingiz qayd etildi.\n"
-        "Ishni yakunlaganingizda qayta video yuboring.",
-        reply_markup=ReplyKeyboardRemove(),
+        f"✅ {branch} hududida tasdiqlandi. Kelganingiz qayd etildi.\n\n" + CHECKOUT_HINT,
+        reply_markup=get_checkout_keyboard(),
+        parse_mode="HTML",
     )
     await reset_keep_branch(state)
 
@@ -146,10 +136,10 @@ async def finalize_check_out(message: types.Message, state: FSMContext, distance
 
     check_out_time = await db.create_check_out(open_id, distance) if open_id else None
     if check_out_time is None:
-        # Auto-close already closed this shift while the employee was sending the location
+        # Auto-close already closed this shift while the employee was sending the video
         await message.answer(
             "⚠️ Bu smena allaqachon yopilgan (tizim tomonidan avtomatik yopilgan bo'lishi mumkin).",
-            reply_markup=ReplyKeyboardRemove(),
+            reply_markup=get_checkin_keyboard(),
         )
         await reset_keep_branch(state)
         return
@@ -165,12 +155,13 @@ async def finalize_check_out(message: types.Message, state: FSMContext, distance
     try:
         department, position = await _job_names(message.from_user.id)
         await telegram_group.send_check_out(message.bot, location.group_id, name, branch, distance, time_str,
-                                            hours, department, position)
-    except Exception:
-        logger.exception("Guruhga 'Ketdi' xabarini yuborib bo'lmadi (branch=%s)", branch)
+                                            hours, department, position, reply_to=data.get("group_video_id"))
+    except Exception as error:
+        telegram_group.log_send_error("Guruhga 'Ketdi'", branch, error)
 
     await message.answer(
-        f"✅ {branch} hududida tasdiqlandi. Ketganingiz qayd etildi. Rahmat!",
-        reply_markup=ReplyKeyboardRemove(),
+        f"✅ {branch} hududida tasdiqlandi. Ketganingiz qayd etildi. Rahmat!\n\n" + TOMORROW_HINT,
+        reply_markup=get_checkin_keyboard(),
+        parse_mode="HTML",
     )
     await reset_keep_branch(state)

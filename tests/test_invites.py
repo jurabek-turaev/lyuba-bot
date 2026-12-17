@@ -66,7 +66,7 @@ class InviteTests(FlowTestCase):
         sent = await self.send(PERSON, text=f"/start {token}")
         to_person = self.sent_to(sent, PERSON)
         self.assertSent(to_person, "Turayev Safarali", "jamoasiga xush kelibsiz", "Ishlab chiqarish · Zavod",
-                        "dumaloq video")
+                        "✅ Keldim |location")
         self.assertNotSent(to_person, "Bo'sh ish o'rinlari", "ariza", "Qaysi bo'limda", "filialingizni")
         self.assertSent(self.sent_to(sent, OWNER), "Turayev Safarali", "xodim bo'ldi", "Ishlab chiqarish",
                         "Telegram: Test")
@@ -74,7 +74,7 @@ class InviteTests(FlowTestCase):
         self.assertEqual((await db.get_employee_placement(PERSON))[0], await self.department_id("Ishlab chiqarish"))
 
         # the usual employee flow goes on
-        self.assertSent(await self.send(PERSON, text="/start"), "Ishlab chiqarish", "dumaloq video")
+        self.assertSent(await self.send(PERSON, text="/start"), "Ishlab chiqarish", "✅ Keldim |location")
 
         # the link works once
         other = await self.send(PERSON + 1, text=f"/start {token}")
@@ -129,7 +129,7 @@ class InviteTests(FlowTestCase):
         await db.deactivate_employee(PERSON)
         token = await self.make_invite("Yangi Ism")
         sent = await self.send(PERSON, text=f"/start {token}")
-        self.assertSent(sent, "Ishlab chiqarish · Zavod", "dumaloq video")  # the admin's choice, not the old one
+        self.assertSent(sent, "Ishlab chiqarish · Zavod", "✅ Keldim |location")  # the admin's choice, not the old one
         self.assertTrue(await db.is_employee_approved(PERSON))
         self.assertEqual((await db.get_employee_short(PERSON))[0], "Yangi Ism")
 
@@ -160,7 +160,7 @@ class InviteTests(FlowTestCase):
         self.assertSent(sent, "Savdo · Sotuvchi · Eski bozor")
 
         sent = await self.send(PERSON, text=f"/start {token}")
-        self.assertSent(sent, "Savdo · Sotuvchi · Eski bozor", "dumaloq video")
+        self.assertSent(sent, "Savdo · Sotuvchi · Eski bozor", "✅ Keldim |location")
         self.assertNotSent(sent, "filialingizni tanlang")
         job = await db.get_employee_job(PERSON)
         self.assertEqual((job[1], job[3]), (savdo, position_id))

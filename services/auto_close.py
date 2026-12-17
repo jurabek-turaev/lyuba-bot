@@ -72,17 +72,22 @@ async def _check_and_close(bot: Bot, now: datetime | None = None):
         try:
             await telegram_group.send_auto_close(bot, group_id, full_name, branch, check_out_time_str, hours,
                                                  department, position)
-        except Exception:
-            logger.exception("[auto_close] guruhga xabar yuborib bo'lmadi (branch=%s)", branch)
+        except Exception as error:
+            telegram_group.log_send_error("[auto_close] Guruhga xabar", branch, error)
 
         try:
+            # handlers import services, not the other way round
+            from handlers.attendance import CHECKIN_TEXT, get_checkin_keyboard
+            # the green button replaces the red one: pressed in the morning it is an arrival
             await bot_switch.send_text(
                 bot,
                 user_id,
                 text=(
                     "⚠️ Siz 'Ketdim' qilmagansiz.\n"
-                    f"Ish kuningiz grafik bo'yicha yakunlandi ({check_out_time_str})."
+                    f"Ish kuningiz grafik bo'yicha yakunlandi ({check_out_time_str}).\n\n"
+                    f"Keyingi kelishingizda yashil «{CHECKIN_TEXT}» tugmasini bosing."
                 ),
+                reply_markup=get_checkin_keyboard(),
             )
         except Exception as error:
             # Foydalanuvchi botni bloklagan yoki xabar yubora olmasligi mumkin — davom etamiz

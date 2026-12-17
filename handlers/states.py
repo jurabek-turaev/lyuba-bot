@@ -4,7 +4,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 class AttendanceState(StatesGroup):
     waiting_for_name = State()
-    waiting_for_location = State()
+    waiting_for_video = State()  # the location was accepted, the face is next
 
 
 class CatalogState(StatesGroup):
@@ -38,7 +38,7 @@ async def reset_keep_branch(state: FSMContext):
     Har bir Keldim/Ketdim sikli tugagach chaqiriladi. state.clear() dan
     farqli o'laroq, tanlangan filialni (location_id) saqlab qoladi —
     shunda xodim har safar /start orqali filialni qayta tanlashi
-    shart bo'lmaydi, faqat yangi video/lokatsiya yuborsa yetarli.
+    shart bo'lmaydi, faqat tugmani bosib video yuborsa yetarli.
     """
     data = await state.get_data()
     await state.set_data({"location_id": data.get("location_id")})
