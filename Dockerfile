@@ -11,7 +11,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# RenderCV (rezyume PDF'i) — ALOHIDA virtualenv'da: aiogram 3.13 pydantic<2.10 ni,
+# RenderCV (rezyume PDF'i) — ALOHIDA virtualenv'da: aiogram pydantic'ni yuqoridan cheklaydi,
 # RenderCV esa pydantic>=2.12 ni talab qiladi. Bot uni /opt/rendercv/bin/python
 # orqali alohida jarayon qilib chaqiradi (services/resume_pdf.py). Kam o'zgargani
 # uchun birinchi qatlam — keshdan olinadi.

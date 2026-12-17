@@ -12,10 +12,10 @@ video tasdig'i bilan qayd qiluvchi tizim. Oy oxirida `/tabel` orqali Excel hisob
 - Xodim va nomzod: bo'lim → lavozim → (Savdo uchun) filial
 - Savdo filiali (do'kon) faqat Savdoda tanlanadi; Ishlab chiqarish va Rahbariyat Zavodda ishlaydi —
   filial so'ralmaydi
-- Dumaloq video (video_note) tasdig'i — filialga biriktirilgan guruhga avtomatik yuboriladi
-- GPS masofa tekshiruvi (belgilangan `MAX_DISTANCE` metr ichida bo'lishi shart);
-  faqat jonli (live) lokatsiya qabul qilinadi — statik va forward qilingani rad etiladi
-- "Keldim" / "Ketdim" qayd qilish, ish soatini avtomatik hisoblash
+- "Keldim" (yashil) / "Ketdim" (qizil) tugmasi doim ekranda: bosilganda telefon joriy joylashuvni yuboradi
+- GPS masofa tekshiruvi (belgilangan `MAX_DISTANCE` metr ichida bo'lishi shart); forward qilingani rad etiladi
+- Joylashuv tasdiqlangach dumaloq video (video_note) so'raladi (10 daqiqa ichida) — filialga biriktirilgan
+  guruhga avtomatik yuboriladi; smena video kelgach qayd etiladi, ish soati avtomatik hisoblanadi
 - Tungi smenani to'g'ri hisoblash (kun chegarasidan o'tsa ham)
 - "Ketdim" bosilmasa — har kuni tunda 01:00 da smena ish grafigidagi tugash vaqti bilan avtomatik yopiladi (auto-close)
 - Oylik Excel tabel (`/tabel` — faqat bot egasiga), ish grafigi, norma va maosh hisobi bilan

@@ -48,14 +48,30 @@ class OwnerMenuTests(FlowTestCase):
         sent = await self.send(OWNER, text=menu.BTN_UNBLOCK)  # "nobody is blocked": plain text
         self.assertTrue(self.has_menu(self.sent_to(sent, OWNER)[0]))
 
-    async def test_owner_who_works_gets_the_menu_back_after_check_in(self):
+    async def test_owner_who_works_has_keldim_and_ketdim_inside_the_menu(self):
         await self.make_employee(OWNER, "Ega", "Ishlab chiqarish")
-        await self.send(OWNER, **self.VIDEO)
-        sent = await self.send(OWNER, text="📍 Keldim")
-        self.assertTrue(self.has_menu(self.sent_to(sent, OWNER)[-1]))
-        sent = await self.send(OWNER, **self.live(ZAVOD_POINT))
-        self.assertTrue(self.has_menu(self.sent_to(sent, OWNER)[-1]))
+        sent = self.sent_to(await self.send(OWNER, text="/start"), OWNER)[-1]
+        self.assertTrue(self.has_menu(sent))
+        self.assertEqual(sent["buttons"][0], "✅ Keldim |location |success")  # on top of the admin buttons
 
-        # the employee keyboard of a flow is not replaced
-        await self.send(OWNER, **self.VIDEO)
-        self.assertIn("📍 Ketdim", self.sent_to(self.log, OWNER)[-1]["buttons"])
+        sent = await self.send(OWNER, **self.here(ZAVOD_POINT))
+        self.assertTrue(self.has_menu(self.sent_to(sent, OWNER)[-1]))  # "send the video"
+        sent = self.sent_to(await self.send(OWNER, **self.VIDEO), OWNER)[-1]
+        self.assertTrue(self.has_menu(sent))
+        self.assertEqual(sent["buttons"][0], "🚪 Ketdim |location |danger")
+
+        # /menu during the shift does not hide the red button
+        sent = self.sent_to(await self.send(OWNER, text="/menu"), OWNER)[-1]
+        self.assertTrue(self.has_menu(sent))
+        self.assertEqual(sent["buttons"][0], "🚪 Ketdim |location |danger")
+
+        # after the shift: the green button waits for tomorrow, also after /start
+        sent = self.sent_to(await self.check_out(OWNER, ZAVOD_POINT), OWNER)[-1]
+        self.assertTrue(self.has_menu(sent))
+        self.assertEqual(sent["buttons"][0], "✅ Keldim |location |success")
+        sent = self.sent_to(await self.send(OWNER, text="/start"), OWNER)[-1]
+        self.assertEqual(sent["buttons"][0], "✅ Keldim |location |success")
+
+    async def test_pure_admin_menu_has_no_attendance_button(self):
+        sent = self.sent_to(await self.send(OWNER, text="/menu"), OWNER)[-1]
+        self.assertEqual(sent["buttons"][0], menu.BTN_TABEL)

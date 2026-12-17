@@ -4,6 +4,7 @@ copy per test), fake Telegram connection. No network, no real .env.
 
 Run:  python -m unittest discover -s tests -t . -v
 """
+import logging
 import os
 import sqlite3
 import unittest
@@ -133,7 +134,7 @@ class RegistrationTests(FlowTestCase):
         # the department is the position from the application: no question, Zavod chosen automatically
         sent = await self.send(user, text="/start")
         self.assertNotSent(sent, "Qaysi bo'limda ishlaysiz")
-        self.assertSent(await self.send(user, **self.VIDEO), "Keldim")
+        self.assertSent(sent, "✅ Keldim |location |success")
 
     async def test_old_style_employee_without_department_still_chooses_it(self):
         user = 2004
@@ -145,9 +146,9 @@ class RegistrationTests(FlowTestCase):
         sent = await self.send(user, text="/start")
         self.assertSent(sent, "Qaysi bo'limda ishlaysiz", f"dept:{await self.department_id('Haydovchi')}")
         sent = await self.press(user, f"dept:{await self.department_id('Haydovchi')}")
-        self.assertSent(sent, "Bo'lim saqlandi: Haydovchi", "dumaloq video")  # Zavod chosen automatically
+        self.assertSent(sent, "Bo'lim saqlandi: Haydovchi", "✅ Keldim |location")  # Zavod chosen automatically
 
-        sent = await self.send(user, **self.VIDEO)
+        sent = await self.check_in(user, ZAVOD_POINT)
         self.assertEqual(len(self.sent_to(sent, ZAVOD_GROUP, "video")), 1)
 
     async def test_savdo_employee_chooses_a_shop(self):
@@ -184,33 +185,37 @@ class AttendanceTests(FlowTestCase):
         await self.press(user_id, f"loc:{await self.location_id(shop)}")
 
     async def test_check_in_and_out_survive_a_restart(self):
-        await self._savdo_at(3001, "Eski bozor")
-        sent = await self.check_in(3001, SHOP_POINTS["Eski bozor"])
-        self.assertSent(sent, "Kelganingiz qayd etildi")
+        await self.make_employee(3001, "Savdo Xodim", "Savdo")
+        await self.send(3001, text="/start")
+        # the green button is on the screen right after the shop: its press sends the location
+        sent = await self.press(3001, f"loc:{await self.location_id('Eski bozor')}")
+        self.assertSent(sent, "Eski bozor filialini tanladingiz", "✅ Keldim |location |success")
+        sent = await self.send(3001, **self.here(SHOP_POINTS["Eski bozor"]))
+        self.assertSent(sent, "Joylashuv tasdiqlandi", "dumaloq video")
+        self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance"), [(0,)])  # not before the video
+        sent = await self.send(3001, **self.VIDEO)
+        self.assertSent(sent, "Kelganingiz qayd etildi", "🚪 Ketdim |location |danger")  # the red one is next
+        self.assertSent(self.sent_to(sent, SAVDO_GROUP, "video"), "video")
         self.assertSent(self.sent_to(sent, SAVDO_GROUP), "Keldi", "Eski bozor")
         self.assertEqual(await self.query("SELECT branch, location_id FROM attendance"),
                          [("Eski bozor", await self.location_id("Eski bozor"))])
 
-        self.restart()  # FSM memory is lost; the shop comes from the database
-        sent = await self.send(3001, **self.VIDEO)
-        self.assertSent(sent, "📍 Ketdim")
-        await self.send(3001, text="📍 Ketdim")
-        sent = await self.send(3001, **self.live(SHOP_POINTS["Eski bozor"]))
+        self.restart()  # FSM memory is lost; the shift and the shop come from the database
+        sent = await self.check_out(3001, SHOP_POINTS["Eski bozor"])
         self.assertSent(sent, "Ketganingiz qayd etildi")
         self.assertSent(self.sent_to(sent, SAVDO_GROUP), "Ketdi", "Ishlagan vaqti")
 
-    async def test_ketdim_pressed_after_a_restart_still_closes_the_shift(self):
-        # The bot restarted (deploy) between the video and the "Ketdim" press
+    async def test_restart_between_the_button_and_the_video(self):
         await self._savdo_at(3007, "Eski bozor")
         await self.check_in(3007, SHOP_POINTS["Eski bozor"])
-        self.assertSent(await self.send(3007, **self.VIDEO), "📍 Ketdim")
+        await self.send(3007, **self.here(SHOP_POINTS["Eski bozor"]))  # "Ketdim" pressed
 
-        self.restart()
-        sent = await self.send(3007, text="📍 Ketdim")
-        self.assertSent(sent, "Jonli lokatsiya")
-        sent = await self.send(3007, **self.live(SHOP_POINTS["Eski bozor"]))
+        self.restart()  # the accepted location is lost: the video alone does not close the shift
+        sent = await self.send(3007, **self.VIDEO)
+        self.assertSent(sent, "🚪 Ketdim |location")
+        self.assertEqual(self.sent_to(sent, SAVDO_GROUP, "video"), [])
+        sent = await self.check_out(3007, SHOP_POINTS["Eski bozor"])
         self.assertSent(sent, "Ketganingiz qayd etildi")
-        self.assertSent(self.sent_to(sent, SAVDO_GROUP), "Ketdi", "Eski bozor")
         self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance WHERE check_out_time IS NULL"), [(0,)])
 
     async def test_group_card_names_the_department_of_a_shared_location(self):
@@ -227,27 +232,110 @@ class AttendanceTests(FlowTestCase):
         await auto_close._check_and_close(self.bot)
         self.assertSent(self.sent_to(self.log[start:], ZAVOD_GROUP), "Avtomatik yopildi", "Bo'lim: Haydovchi")
 
+    async def test_the_group_card_replies_to_its_video(self):
+        await self.make_employee(3013, "Zavod Xodim", "Haydovchi")
+        await self.send(3013, text="/start")
+        for sent in (await self.check_in(3013, ZAVOD_POINT), await self.check_out(3013, ZAVOD_POINT)):
+            video = self.sent_to(sent, ZAVOD_GROUP, "video")[0]
+            card = self.sent_to(sent, ZAVOD_GROUP)[0]
+            self.assertEqual(card.get("reply_to"), video["id"])
+
+        # the video did not reach the group: the card goes alone
+        await self.query("DELETE FROM attendance")
+        with mock.patch("services.telegram_group.send_video", side_effect=RuntimeError("network")):
+            sent = await self.check_in(3013, ZAVOD_POINT)
+        self.assertNotIn("reply_to", self.sent_to(sent, ZAVOD_GROUP)[0])
+
+    async def test_a_missing_group_is_one_log_line(self):
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendMessage
+        error = TelegramBadRequest(method=SendMessage(chat_id=1, text="x"), message="Bad Request: chat not found")
+        await self.make_employee(3012, "Zavod Xodim", "Haydovchi")
+        await self.send(3012, text="/start")
+        logging.disable(logging.NOTSET)  # the tests switch logging off
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with mock.patch("services.telegram_group.send_video", side_effect=error), \
+                mock.patch("services.telegram_group.send_check_in", side_effect=error), \
+                self.assertLogs("services.telegram_group", "WARNING") as logs:
+            sent = await self.check_in(3012, ZAVOD_POINT)
+        self.assertSent(sent, "Kelganingiz qayd etildi")  # the employee does not feel it
+        self.assertEqual([r.exc_info for r in logs.records], [None, None], "no traceback")
+        self.assertIn("chat not found", logs.output[0])
+
     async def test_location_rules(self):
         await self._savdo_at(3002, "Eski bozor")
-        await self.send(3002, **self.VIDEO)
-        await self.send(3002, text="📍 Keldim")
-        self.assertSent(await self.send(3002, **self.live(FAR_AWAY)), "hududida emassiz")
-        static = {"location": {"latitude": SHOP_POINTS["Eski bozor"][0], "longitude": SHOP_POINTS["Eski bozor"][1]}}
-        self.assertSent(await self.send(3002, **static), "statik")
+        # a video before the button is not an arrival
+        sent = await self.send(3002, **self.VIDEO)
+        self.assertSent(sent, "Avval pastdagi tugmani bosing", "✅ Keldim |location")
+        self.assertEqual(self.sent_to(sent, SAVDO_GROUP, "video"), [])
+
+        sent = await self.send(3002, **self.here(FAR_AWAY))
+        self.assertSent(sent, "hududida emassiz", "✅ Keldim |location")  # the button again, to retry
+        self.assertNotSent(sent, "dumaloq video")
+        # a forward is marked with forward_origin only (Bot API 7.0), also with the sender hidden
+        now = int(datetime.now().timestamp())
+        for origin in ({"type": "user", "date": now, "sender_user": {"id": 3002, "is_bot": False, "first_name": "X"}},
+                       {"type": "hidden_user", "date": now, "sender_user_name": "X"}):
+            forwarded = {**self.here(SHOP_POINTS["Eski bozor"]), "forward_origin": origin}
+            sent = await self.send(3002, **forwarded)
+            self.assertSent(sent, "forward")
+            self.assertNotSent(sent, "Joylashuv tasdiqlandi")
+        # a copy ("Hide sender name" forward), a point from the map or a live location from
+        # the 📎 menu is not a reply to the bot's message: not the button
+        point = SHOP_POINTS["Eski bozor"]
+        for location in ({"location": {"latitude": point[0], "longitude": point[1]}}, self.live(point)):
+            sent = await self.send(3002, **location)
+            self.assertSent(sent, "tugma orqali yuboring", "✅ Keldim |location")
+            self.assertNotSent(sent, "Joylashuv tasdiqlandi")
+        # a reply to a message of somebody else is not the button either
+        not_bot = {**self.here(point)["reply_to_message"], "from": {"id": 3002, "is_bot": False, "first_name": "X"}}
+        self.assertSent(await self.send(3002, location=self.here(point)["location"], reply_to_message=not_bot),
+                        "tugma orqali yuboring")
+        self.assertNotSent(await self.send(3002, **self.VIDEO), "qayd etildi")
         self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance"), [(0,)])
+
+        # the current (not live) location from the button is enough
+        self.assertSent(await self.check_in(3002, SHOP_POINTS["Eski bozor"]), "Kelganingiz qayd etildi")
+
+    async def test_video_long_after_the_location_is_refused(self):
+        await self._savdo_at(3011, "Eski bozor")
+        await self.send(3011, **self.here(SHOP_POINTS["Eski bozor"]))
+        with mock.patch("handlers.location.time.time", return_value=datetime.now().timestamp() + 11 * 60):
+            sent = await self.send(3011, **self.VIDEO)
+        self.assertSent(sent, "ko'p vaqt o'tdi", "✅ Keldim |location")
+        self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance"), [(0,)])
+
+    async def test_old_text_buttons_get_the_new_location_button(self):
+        # keyboards of the previous version stay on the phones after the update
+        await self._savdo_at(3009, "Eski bozor")
+        self.assertSent(await self.send(3009, text="📍 Keldim"), "✅ Keldim |location |success")
+        await self.check_in(3009, SHOP_POINTS["Eski bozor"])
+        self.assertSent(await self.send(3009, text="📍 Ketdim"), "🚪 Ketdim |location |danger")
 
     async def test_second_shift_on_the_same_day_is_refused(self):
         await self._savdo_at(3003, "Koson Lyuba")
         await self.check_in(3003, SHOP_POINTS["Koson Lyuba"])
-        await self.check_out(3003, SHOP_POINTS["Koson Lyuba"])
+        sent = await self.check_out(3003, SHOP_POINTS["Koson Lyuba"])
+        # the green button stays for tomorrow, the employee does not need /start
+        self.assertSent(sent, "Ketganingiz qayd etildi", "Ertaga", "✅ Keldim |location |success")
         self.assertSent(await self.send(3003, **self.VIDEO), "allaqachon yakunlagansiz")
+
+        # pressed the same day it records nothing and asks no video
+        sent = await self.send(3003, **self.here(SHOP_POINTS["Koson Lyuba"]))
+        self.assertSent(sent, "allaqachon yakunlagansiz", "✅ Keldim |location")
+        self.assertNotSent(sent, "dumaloq video")
+        self.assertEqual(await self.query("SELECT COUNT(*) FROM attendance"), [(1,)])
+
+        # the next day the same button is the arrival
+        await self.query("UPDATE attendance SET work_date = '2026-01-01'")
+        self.assertSent(await self.check_in(3003, SHOP_POINTS["Koson Lyuba"]), "Kelganingiz qayd etildi")
 
     async def test_auto_close_only_at_night_by_the_schedule(self):
         await self.make_employee(3004, "Zavod Xodim", "Haydovchi")
         await self.query("UPDATE employees SET shift_start = '08:30', shift_end = '18:00' WHERE user_id = 3004")
         await self.send(3004, text="/start")
         await self.check_in(3004, ZAVOD_POINT)
-        await self.send(3004, **self.VIDEO)  # intention to leave, "Ketdim" never pressed
+        await self.send(3004, **self.here(ZAVOD_POINT))  # "Ketdim" pressed, the video never sent
         await self.query("UPDATE attendance SET check_in_time = '2026-12-11 08:42:12', "
                          "checkout_requested_at = '2026-12-11 08:43:00'")
 
@@ -262,7 +350,8 @@ class AttendanceTests(FlowTestCase):
         await auto_close._check_and_close(self.bot, datetime(2026, 12, 12, 1, 0))
         sent = self.log[start:]
         self.assertSent(self.sent_to(sent, ZAVOD_GROUP), "Avtomatik yopildi", "Zavod", "2026-12-11 18:00:00")
-        self.assertSent(self.sent_to(sent, 3004), "grafik bo'yicha yakunlandi", "2026-12-11 18:00:00")
+        self.assertSent(self.sent_to(sent, 3004), "grafik bo'yicha yakunlandi", "2026-12-11 18:00:00",
+                        "✅ Keldim |location |success")  # the green button replaces the red one
         self.assertEqual(await self.query("SELECT auto_closed, check_out_time, work_hours FROM attendance"),
                          [(1, "2026-12-11 18:00:00", 9.30)])
 
@@ -286,21 +375,14 @@ class AttendanceTests(FlowTestCase):
                          datetime(2026, 12, 11, 17, 30))
 
     async def test_second_video_soon_after_check_in_is_not_leaving(self):
-        import handlers.location as location_handlers
-        location_handlers.LEAVE_NOT_BEFORE = timedelta(hours=3)
         await self.make_employee(3008, "Zavod Xodim", "Haydovchi")
         await self.send(3008, text="/start")
         await self.check_in(3008, ZAVOD_POINT)
         sent = await self.send(3008, **self.VIDEO)  # the late copy of the arrival video
-        self.assertSent(sent, "kelganingiz qayd etilgan")
-        self.assertNotSent(sent, "Ketdim")
+        self.assertSent(sent, "kelganingiz qayd etilgan", "🚪 Ketdim |location")
         self.assertEqual(self.sent_to(sent, ZAVOD_GROUP), [], "no second video in the group")
         self.assertEqual(await self.query("SELECT checkout_requested_at, check_out_time FROM attendance"),
                          [(None, None)])
-
-        # three hours later the video means leaving
-        await self.query("UPDATE attendance SET check_in_time = datetime(check_in_time, '-3 hours', '-1 minutes')")
-        self.assertSent(await self.send(3008, **self.VIDEO), "Ketdim")
 
     async def test_auto_close_group_failure_does_not_stop_the_rest(self):
         await self.make_employee(3005, "Zavod Xodim", "Haydovchi")
@@ -316,10 +398,9 @@ class AttendanceTests(FlowTestCase):
         await self.make_employee(3006, "Zavod Xodim", "Haydovchi")
         await self.send(3006, text="/start")
         await self.check_in(3006, ZAVOD_POINT)
-        await self.send(3006, **self.VIDEO)
-        await self.send(3006, text="📍 Ketdim")
+        await self.send(3006, **self.here(ZAVOD_POINT))
         await self.query("UPDATE attendance SET check_out_time = '2026-01-01 10:00:00', auto_closed = 1")
-        sent = await self.send(3006, **self.live(ZAVOD_POINT))
+        sent = await self.send(3006, **self.VIDEO)
         self.assertSent(sent, "allaqachon yopilgan")
         self.assertEqual(await self.query("SELECT check_out_time FROM attendance"), [("2026-01-01 10:00:00",)])
 

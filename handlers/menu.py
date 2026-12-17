@@ -40,6 +40,7 @@ from config import OWNER_ID
 from services import placement
 
 from . import admin, application, catalog, company, shift, tabel, vacancies
+from .attendance import CHECKIN_TEXT, CHECKOUT_TEXT, get_checkin_keyboard, get_checkout_keyboard
 
 router = Router()
 router.message.filter(F.chat.type == "private", F.from_user.id == OWNER_ID)
@@ -57,9 +58,10 @@ BTN_COMPANY = "🏛 Kompaniya haqida"
 BTN_VACANCIES = "📢 Ochiq vakansiyalar"
 
 
-def admin_menu() -> ReplyKeyboardMarkup:
+def admin_menu(attendance_button: KeyboardButton | None = None) -> ReplyKeyboardMarkup:
+    """The admin buttons; an owner who also works gets the Keldim / Ketdim button on top."""
     return ReplyKeyboardMarkup(
-        keyboard=[
+        keyboard=([[attendance_button]] if attendance_button else []) + [
             [KeyboardButton(text=BTN_TABEL), KeyboardButton(text=BTN_EMPLOYEES)],
             [KeyboardButton(text=BTN_APPLICATIONS), KeyboardButton(text=BTN_SHIFT)],
             [KeyboardButton(text=BTN_DEPARTMENT), KeyboardButton(text=BTN_UNBLOCK)],
@@ -72,6 +74,30 @@ def admin_menu() -> ReplyKeyboardMarkup:
     )
 
 
+async def _owner_attendance_button() -> KeyboardButton | None:
+    """The attendance button of the moment for an owner who also works, None for a pure admin."""
+    if not await db.is_employee_approved(OWNER_ID):
+        return None
+    if await db.get_open_attendance_id(OWNER_ID):
+        return get_checkout_keyboard().keyboard[0][0]
+    # after today's shift too: the button waits for tomorrow
+    return get_checkin_keyboard().keyboard[0][0]
+
+
+async def owner_menu() -> ReplyKeyboardMarkup:
+    return admin_menu(await _owner_attendance_button())
+
+
+def _is_admin_menu(markup: ReplyKeyboardMarkup) -> bool:
+    return any(getattr(b, "text", b) == BTN_TABEL for row in markup.keyboard for b in row)
+
+
+def _attendance_button_of(markup: ReplyKeyboardMarkup) -> KeyboardButton | None:
+    """The Keldim / Ketdim button when the keyboard is the employee's attendance keyboard."""
+    return next((b for row in markup.keyboard for b in row
+                 if isinstance(b, KeyboardButton) and b.text in (CHECKIN_TEXT, CHECKOUT_TEXT)), None)
+
+
 # ===========================
 # Keeping the menu on the owner's screen
 # ===========================
@@ -80,11 +106,14 @@ def admin_menu() -> ReplyKeyboardMarkup:
 # old (the menu was sent once with /menu, then many inline-button messages came),
 # a restarted app may not load it, and the keyboard is gone. A ReplyKeyboardRemove
 # (the check-in / check-out replies of an owner who also works) removes it too.
+# Telegram shows one reply keyboard at a time, so an owner who also works gets the
+# Keldim / Ketdim button inside the admin menu, on top: /menu never hides it.
 #
 # So every new message to the owner carries the menu when it can:
 #   - no keyboard of its own           -> the admin menu is attached
-#   - ReplyKeyboardRemove              -> replaced by the admin menu
-#   - another reply keyboard (Keldim)  -> left alone, the flow needs it
+#   - ReplyKeyboardRemove, admin menu  -> the admin menu with today's Keldim / Ketdim
+#   - Keldim / Ketdim keyboard         -> the admin menu with that button on top
+#   - another reply keyboard           -> left alone, the flow needs it
 #   - inline buttons (cannot carry it) -> counted; after CARRIER_AFTER of them in a
 #     row a short message with the menu goes first, so it is never far back
 CARRIER_AFTER = 12
@@ -103,8 +132,13 @@ class OwnerMenuMiddleware(BaseRequestMiddleware):
             return await make_request(bot, method)
 
         markup = method.reply_markup
-        if markup is None or isinstance(markup, ReplyKeyboardRemove):
-            method = method.model_copy(update={"reply_markup": admin_menu()})
+        attendance_button = _attendance_button_of(markup) if isinstance(markup, ReplyKeyboardMarkup) else None
+        if markup is None or isinstance(markup, ReplyKeyboardRemove) or (
+                isinstance(markup, ReplyKeyboardMarkup) and _is_admin_menu(markup)):
+            method = method.model_copy(update={"reply_markup": await owner_menu()})
+            self.inline_in_a_row = 0
+        elif attendance_button is not None:
+            method = method.model_copy(update={"reply_markup": admin_menu(attendance_button)})
             self.inline_in_a_row = 0
         elif isinstance(markup, InlineKeyboardMarkup):
             self.inline_in_a_row += 1
@@ -112,7 +146,7 @@ class OwnerMenuMiddleware(BaseRequestMiddleware):
                 self.inline_in_a_row = 1
                 try:
                     await make_request(bot, SendMessage(chat_id=OWNER_ID, text=CARRIER_TEXT,
-                                                        reply_markup=admin_menu()))
+                                                        reply_markup=await owner_menu()))
                 except Exception:  # the real message matters more than the carrier
                     pass
         else:

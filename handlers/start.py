@@ -9,10 +9,11 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import database as db
 from services import placement
 
+from .attendance import show_attendance_choice
+
 router = Router()
 router.message.filter(F.chat.type == "private")
 
-SEND_VIDEO_TEXT = "Ishga kelganingizni tasdiqlash uchun dumaloq video (video_note) yuboring."
 STALE_BUTTON_TEXT = "Bu tugma eskirgan. /start ni qayta bosing."
 
 
@@ -60,8 +61,9 @@ async def ask_department(message: types.Message):
     await message.answer(DEPARTMENT_QUESTION, reply_markup=get_department_keyboard(departments))
 
 
-async def offer_locations(message: types.Message, state: FSMContext, department, locations: list, prefix: str):
-    """One location: it is chosen automatically. Several: the employee chooses."""
+async def offer_locations(message: types.Message, state: FSMContext, user_id: int, department, locations: list,
+                          prefix: str):
+    """One location: it is chosen automatically and the Keldim button comes. Several: the employee chooses."""
     if not locations:
         await message.answer(
             prefix + f"⚠️ «{department.name}» bo'limiga hali ish joyi biriktirilmagan. "
@@ -69,7 +71,7 @@ async def offer_locations(message: types.Message, state: FSMContext, department,
         )
     elif len(locations) == 1:
         await state.update_data(location_id=locations[0].id)
-        await message.answer(prefix + SEND_VIDEO_TEXT)
+        await show_attendance_choice(message, state, user_id, prefix)
     else:
         await message.answer(
             prefix + "Iltimos, ishlaydigan filialingizni tanlang:",
@@ -89,7 +91,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
         await ask_department(message)
         return
 
-    await offer_locations(message, state, department, locations, f"Assalomu alaykum! ({department.name})\n")
+    await offer_locations(message, state, message.from_user.id, department, locations,
+                          f"Assalomu alaykum! ({department.name})\n")
 
 
 @router.callback_query(F.data.startswith("dept:"))
@@ -123,7 +126,7 @@ async def department_chosen(callback_query: types.CallbackQuery, state: FSMConte
     await db.set_employee_job(user_id, department.id, None)
     locations = await placement.department_locations(department.id)
     await offer_locations(
-        callback_query.message, state, department, locations, f"✅ Bo'lim saqlandi: {department.name}\n\n"
+        callback_query.message, state, user_id, department, locations, f"✅ Bo'lim saqlandi: {department.name}\n\n"
     )
     await callback_query.answer()
 
@@ -159,7 +162,7 @@ async def position_chosen(callback_query: types.CallbackQuery, state: FSMContext
     await _drop_keyboard(callback_query.message)
     locations = await placement.department_locations(department.id)
     await offer_locations(
-        callback_query.message, state, department, locations,
+        callback_query.message, state, user_id, department, locations,
         f"✅ Saqlandi: {department.name} · {position.name}\n\n",
     )
     await callback_query.answer()
@@ -195,9 +198,8 @@ async def location_chosen(callback_query: types.CallbackQuery, state: FSMContext
     await state.update_data(location_id=location.id)
     await db.set_employee_location(user_id, location.id)
 
-    await callback_query.message.answer(
-        f"✅ Siz {location.name} filialini tanladingiz.\n\n"
-        "Endi ishga kelganingizni tasdiqlash uchun dumaloq video (video_note) yuboring."
+    await show_attendance_choice(
+        callback_query.message, state, user_id, f"✅ Siz {location.name} filialini tanladingiz.\n\n"
     )
     await callback_query.answer()
 

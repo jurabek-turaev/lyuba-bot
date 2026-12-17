@@ -219,8 +219,13 @@ class InterviewFlowTests(HiringTestCase):
         self.assertEqual(self.log, [], "only once")
 
     async def test_no_reminder_after_a_fresh_invitation(self):
+        # invited at 18:00 for 10:00 the next morning: 16 hours of notice, less than MIN_NOTICE.
+        # A fixed invitation time: "now" made the notice depend on the hour the test ran
+        # (before 10:00 it was more than 24 hours and the reminder went out).
         tomorrow_10 = datetime.combine(date.today() + timedelta(days=1), datetime.min.time()).replace(hour=10)
-        await self.invite_directly(tomorrow_10, invited_ago=timedelta(0))
+        await self.invite_directly(tomorrow_10)
+        await self.query("UPDATE applications SET invited_at = ? WHERE id = ?",
+                         (tomorrow_10 - timedelta(hours=16)).strftime("%Y-%m-%d %H:%M:%S"), self.app_id)
         await hr_tasks.send_reminders(self.bot, tomorrow_10 - timedelta(hours=1))
         self.assertEqual(self.sent_to(self.log, USER), [])
         self.assertIsNotNone((await db.get_application_details(self.app_id))["reminder_sent_at"])

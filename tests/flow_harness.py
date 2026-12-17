@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
@@ -28,6 +28,7 @@ from aiogram.methods import (
     SendVideoNote,
 )
 from aiogram.types import (
+    AcceptedGiftTypes,
     Chat,
     ChatFullInfo,
     InputFile,
@@ -53,8 +54,16 @@ def _buttons(markup):
     if hasattr(markup, "inline_keyboard"):
         return [(b.text, b.callback_data) for row in markup.inline_keyboard for b in row]
     if hasattr(markup, "keyboard"):
-        return [b.text for row in markup.keyboard for b in row]
+        return [_reply_button(b) for row in markup.keyboard for b in row]
     return []
+
+
+def _reply_button(button) -> str:
+    """Text of a reply button with what it does: "✅ Keldim |location |success"."""
+    if isinstance(button, str):
+        return button
+    flags = (["location"] if button.request_location else []) + ([button.style] if button.style else [])
+    return " |".join([button.text, *flags])
 
 
 class FakeSession(BaseSession):
@@ -68,12 +77,18 @@ class FakeSession(BaseSession):
 
     async def make_request(self, bot, method, timeout=None):
         if isinstance(method, SendMessage):
-            self.log.append({"type": "msg", "chat": method.chat_id, "text": method.text,
-                             "buttons": _buttons(method.reply_markup)})
+            entry = {"type": "msg", "chat": method.chat_id, "text": method.text,
+                     "buttons": _buttons(method.reply_markup)}
+            if method.reply_parameters:
+                entry["reply_to"] = method.reply_parameters.message_id
+            self.log.append(entry)
         elif isinstance(method, EditMessageText):
             self.log.append({"type": "edit", "text": method.text, "buttons": _buttons(method.reply_markup)})
         elif isinstance(method, SendVideoNote):
-            self.log.append({"type": "video", "chat": method.chat_id})
+            self._next_message_id += 1
+            self.log.append({"type": "video", "chat": method.chat_id, "id": self._next_message_id})
+            return Message(message_id=self._next_message_id, date=datetime.now(),
+                           chat=Chat(id=method.chat_id, type="supergroup"))
         elif isinstance(method, SendLocation):
             self.log.append({"type": "pin", "lat": method.latitude, "lon": method.longitude})
             self._next_message_id += 1
@@ -87,7 +102,10 @@ class FakeSession(BaseSession):
                 self.log.append({"type": "alert", "text": method.text})
             return True
         elif isinstance(method, GetChat):
+            gifts = AcceptedGiftTypes(unlimited_gifts=False, limited_gifts=False, unique_gifts=False,
+                                      premium_subscription=False, gifts_from_channels=False)
             return ChatFullInfo(id=method.chat_id, type="supergroup", accent_color_id=0, max_reaction_count=0,
+                                accepted_gift_types=gifts,
                                 title=self.group_titles.get(method.chat_id, f"Guruh {method.chat_id}"))
         elif isinstance(method, (SendDocument, SendPhoto)):
             is_doc = isinstance(method, SendDocument)
@@ -138,11 +156,6 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         db.DB_PATH = os.path.join(self._tmp.name, "test.db")
         if self.seed_legacy:
             await db.init_db()
-
-        # Tests check in and out within seconds; the 3-hour guard has tests of its own
-        import handlers.location as location_handlers
-        self.addCleanup(setattr, location_handlers, "LEAVE_NOT_BEFORE", location_handlers.LEAVE_NOT_BEFORE)
-        location_handlers.LEAVE_NOT_BEFORE = timedelta(0)
 
         self.log = []
         self.group_titles = {SAVDO_GROUP: "Savdo guruhi", ZAVOD_GROUP: "Zavod guruhi"}
@@ -219,6 +232,16 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
     def live(point) -> dict:
         return {"location": {"latitude": point[0], "longitude": point[1], "live_period": 900}}
 
+    @staticmethod
+    def here(point) -> dict:
+        """
+        The press of the green/red button: the phone's current location, sent as a reply
+        to the bot's message that carries the keyboard (as a real phone does).
+        """
+        keyboard_message = {"message_id": 1, "date": 0, "chat": {"id": 1, "type": "private"},
+                            "from": {"id": 123456, "is_bot": True, "first_name": "Bot"}, "text": "Keldim"}
+        return {"location": {"latitude": point[0], "longitude": point[1]}, "reply_to_message": keyboard_message}
+
     async def make_employee(self, user_id: int, name: str, department: str | None):
         """An approved employee, optionally with a department."""
         await db.save_employee_name(user_id, name, None)
@@ -226,14 +249,14 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             await db.set_employee_department(user_id, (await db.get_department_by_name(department))[0])
 
     async def check_in(self, user_id: int, point) -> list:
-        await self.send(user_id, **self.VIDEO)
-        await self.send(user_id, text="📍 Keldim")
-        return await self.send(user_id, **self.live(point))
+        """The green button (the location), then the round video."""
+        await self.send(user_id, **self.here(point))
+        return await self.send(user_id, **self.VIDEO)
 
     async def check_out(self, user_id: int, point) -> list:
-        await self.send(user_id, **self.VIDEO)
-        await self.send(user_id, text="📍 Ketdim")
-        return await self.send(user_id, **self.live(point))
+        """The red button (the location), then the round video."""
+        await self.send(user_id, **self.here(point))
+        return await self.send(user_id, **self.VIDEO)
 
     # ---------- lookups ----------
     @staticmethod

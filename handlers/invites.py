@@ -42,6 +42,7 @@ from services import bot_switch, placement
 
 from . import start as employee_start
 from .application import notify_admin, refresh_card
+from .attendance import show_attendance_choice
 from .states import InviteState
 
 logger = logging.getLogger(__name__)
@@ -406,7 +407,7 @@ async def join(message: types.Message, state: FSMContext, bot: Bot):
 
 async def _first_step(message: types.Message, state: FSMContext):
     """
-    The admin's choice is complete: the video at once. Whatever was deactivated since
+    The admin's choice is complete: the Keldim button at once. Whatever was deactivated since
     is asked like at a usual /start (department, or the work place among several).
     """
     department, locations, _ = await placement.employee_placement(message.from_user.id)
@@ -415,10 +416,10 @@ async def _first_step(message: types.Message, state: FSMContext):
         return
     location = await placement.current_location(message.from_user.id)
     if location is None:
-        await employee_start.offer_locations(message, state, department, locations, "")
+        await employee_start.offer_locations(message, state, message.from_user.id, department, locations, "")
         return
     await state.update_data(location_id=location.id)
-    await message.answer(employee_start.SEND_VIDEO_TEXT)
+    await show_attendance_choice(message, state, message.from_user.id)
 
 
 def _telegram_name(user: types.User) -> str:

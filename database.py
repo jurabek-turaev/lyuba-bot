@@ -115,6 +115,17 @@ async def init_db():
             )
         """)
 
+        # One-time announcements to the employees after an update (services/announcements.py):
+        # who already got which one, so a restart never sends it twice
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS announcements_sent (
+                key TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                sent_at TEXT NOT NULL,
+                PRIMARY KEY (key, user_id)
+            )
+        """)
+
         # "Kompaniya haqida": the sections candidates see (handlers/company.py)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS company_info (
@@ -521,6 +532,30 @@ async def get_active_employees():
                ORDER BY full_name"""
         )
         return await cursor.fetchall()
+
+
+async def get_announcement_recipients(key: str) -> list[int]:
+    """Active registered employees who have not got the announcement `key` yet."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """SELECT e.user_id FROM employees e
+               WHERE e.is_active = 1 AND e.full_name IS NOT NULL AND TRIM(e.full_name) != ''
+                 AND NOT EXISTS (SELECT 1 FROM announcements_sent s
+                                 WHERE s.key = ? AND s.user_id = e.user_id)
+               ORDER BY e.user_id""",
+            (key,),
+        )
+        return [row[0] for row in await cursor.fetchall()]
+
+
+async def mark_announcement_sent(key: str, user_id: int):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO announcements_sent (key, user_id, sent_at) VALUES (?, ?, ?)",
+            (key, user_id, now),
+        )
+        await db.commit()
 
 
 async def get_active_employees_with_job():
